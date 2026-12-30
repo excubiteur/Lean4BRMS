@@ -1,0 +1,8 @@
+# Invented figures.
+Name,ScheduledMegawatts,StandingProbabilityOfFailure,IsSecondaryContingencyUnit
+CCGT1,400,0.002,no
+CCGT2,360,0.004,no
+CCGT3,300,0.001,no
+GT1,80,0.010,no
+SOLAR,6,0.001,no
+EMB1,40,0.001,yes

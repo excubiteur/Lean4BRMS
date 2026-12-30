@@ -1,0 +1,90 @@
+/-! Quantities whose unit is part of their type. Exponents are computed by the
+type checker; at run time a quantity is just its `Rat`. -/
+namespace ReserveResponsibilityShares
+
+structure Dimension where
+  MegawattExponent : Int := 0
+  HourExponent : Int := 0
+  SingaporeDollarExponent : Int := 0
+  UnitedStatesDollarExponent : Int := 0
+  deriving DecidableEq, Repr
+
+namespace Dimension
+@[reducible] def Multiply (Left Right : Dimension) : Dimension :=
+  ⟨Left.MegawattExponent + Right.MegawattExponent, Left.HourExponent + Right.HourExponent,
+   Left.SingaporeDollarExponent + Right.SingaporeDollarExponent,
+   Left.UnitedStatesDollarExponent + Right.UnitedStatesDollarExponent⟩
+@[reducible] def Divide (Left Right : Dimension) : Dimension :=
+  ⟨Left.MegawattExponent - Right.MegawattExponent, Left.HourExponent - Right.HourExponent,
+   Left.SingaporeDollarExponent - Right.SingaporeDollarExponent,
+   Left.UnitedStatesDollarExponent - Right.UnitedStatesDollarExponent⟩
+
+def Symbol (Of : Dimension) : String :=
+  let Factors := [("SGD", Of.SingaporeDollarExponent), ("USD", Of.UnitedStatesDollarExponent),
+    ("MW", Of.MegawattExponent), ("h", Of.HourExponent)]
+  let Join (List : List (String × Int)) := "·".intercalate (List.map fun (Name, Power) =>
+    if Power.natAbs == 1 then Name else s!"{Name}^{Power.natAbs}")
+  let Above := Join (Factors.filter fun Factor => 0 < Factor.2)
+  let Below := Join (Factors.filter fun Factor => Factor.2 < 0)
+  if Below.isEmpty then Above
+  else if Above.isEmpty then s!"1/({Below})" else s!"{Above}/({Below})"
+end Dimension
+
+@[reducible] def Dimensionless : Dimension := {}
+@[reducible] def Power : Dimension := { MegawattExponent := 1 }
+@[reducible] def Time : Dimension := { HourExponent := 1 }
+@[reducible] def Energy : Dimension := Power.Multiply Time
+@[reducible] def SingaporeMoney : Dimension := { SingaporeDollarExponent := 1 }
+@[reducible] def UnitedStatesMoney : Dimension := { UnitedStatesDollarExponent := 1 }
+
+structure Quantity (Of : Dimension) where
+  Value : Rat
+  deriving DecidableEq, Inhabited, Repr
+
+namespace Quantity
+variable {Of Other : Dimension}
+@[ext] theorem Extensionality {Left Right : Quantity Of} (Same : Left.Value = Right.Value) :
+    Left = Right := by cases Left; cases Right; cases Same; rfl
+
+instance : Add (Quantity Of) := ⟨fun Left Right => ⟨Left.Value + Right.Value⟩⟩
+instance : Sub (Quantity Of) := ⟨fun Left Right => ⟨Left.Value - Right.Value⟩⟩
+instance : HMul (Quantity Of) (Quantity Other) (Quantity (Of.Multiply Other)) :=
+  ⟨fun Left Right => ⟨Left.Value * Right.Value⟩⟩
+instance : HDiv (Quantity Of) (Quantity Other) (Quantity (Of.Divide Other)) :=
+  ⟨fun Left Right => ⟨Left.Value / Right.Value⟩⟩
+/-- A bare number scales a quantity and keeps its unit. -/
+instance : HMul Rat (Quantity Of) (Quantity Of) := ⟨fun Factor Right => ⟨Factor * Right.Value⟩⟩
+instance : HMul Nat (Quantity Of) (Quantity Of) := ⟨fun Factor Right => ⟨(Factor : Rat) * Right.Value⟩⟩
+instance : LE (Quantity Of) := ⟨fun Left Right => Left.Value ≤ Right.Value⟩
+instance : LT (Quantity Of) := ⟨fun Left Right => Left.Value < Right.Value⟩
+instance (Left Right : Quantity Of) : Decidable (Left ≤ Right) :=
+  inferInstanceAs (Decidable (Left.Value ≤ Right.Value))
+instance (Left Right : Quantity Of) : Decidable (Left < Right) :=
+  inferInstanceAs (Decidable (Left.Value < Right.Value))
+/-- Zero has every unit. -/
+instance : OfNat (Quantity Of) 0 := ⟨⟨0⟩⟩
+instance : OfNat (Quantity Dimensionless) 1 := ⟨⟨1⟩⟩
+
+@[simp] theorem ValueOfAdd (L R : Quantity Of) : (L + R).Value = L.Value + R.Value := rfl
+@[simp] theorem ValueOfSubtract (L R : Quantity Of) : (L - R).Value = L.Value - R.Value := rfl
+@[simp] theorem ValueOfMultiply (L : Quantity Of) (R : Quantity Other) :
+    (L * R).Value = L.Value * R.Value := rfl
+@[simp] theorem ValueOfDivide (L : Quantity Of) (R : Quantity Other) :
+    (L / R).Value = L.Value / R.Value := rfl
+@[simp] theorem ValueOfZero : (0 : Quantity Of).Value = 0 := rfl
+@[simp] theorem ValueOfOne : (1 : Quantity Dimensionless).Value = 1 := rfl
+theorem LessIff (L R : Quantity Of) : L < R ↔ L.Value < R.Value := Iff.rfl
+theorem LessOrEqualIff (L R : Quantity Of) : L ≤ R ↔ L.Value ≤ R.Value := Iff.rfl
+end Quantity
+
+def Megawatt : Quantity Power := ⟨1⟩
+def Hour : Quantity Time := ⟨1⟩
+def MegawattHour : Quantity Energy := ⟨1⟩
+def SingaporeDollar : Quantity SingaporeMoney := ⟨1⟩
+def UnitedStatesDollar : Quantity UnitedStatesMoney := ⟨1⟩
+abbrev MW := Megawatt
+abbrev MWh := MegawattHour
+abbrev SGD := SingaporeDollar
+abbrev USD := UnitedStatesDollar
+
+end ReserveResponsibilityShares

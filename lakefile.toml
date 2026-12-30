@@ -1,0 +1,12 @@
+name = "Lean4BRMS"
+defaultTargets = ["ReserveResponsibilityShares", "Interrogate", "CalculateShares"]
+
+[[lean_lib]]
+name = "ReserveResponsibilityShares"
+
+[[lean_lib]]
+name = "Interrogate"
+
+[[lean_exe]]
+name = "CalculateShares"
+root = "Main"
