@@ -1,8 +1,7 @@
 # Lean4BRMS
 
-**From Excel intuition to type-theoretic correctness.** Domain logic made clear,
-correct and composable: business rules in Lean 4 that run and can be proved. The
-first rule set is `ReserveResponsibilityShares`.
+Business rules as definitions that run and can be proved, in Lean 4. The first
+rule set is `ReserveResponsibilityShares`.
 
 ## Preamble
 
@@ -14,45 +13,6 @@ Such a rule usually exists twice: as the text that binds, and as the software
 that settles. People translate the first into the second, and nothing
 mechanical guarantees that the two agree. A silence in the text is filled by
 whoever writes the code, and an amendment has to be carried across by hand.
-
-## The model's not anemic. Your fetish is the problem.
-
-DDD calls a model *anemic* when its objects hold data and the behaviour lives
-elsewhere. For a rule like this one, that is the right shape. Data goes in
-tables. Logic goes in formulas over those tables. Stuffing a formula that spans
-the whole fleet into a `GenerationUnit` object does not enrich the model. It
-buries the rule.
-
-Domain experts already know this. With no programming background, they model
-intricate realities in Excel using sets, tables and formulas. Then we take that
-clarity and translate it into Java with Lombok acrobatics, or into a Rete-based
-BRMS: aggregates that hide the arithmetic, working memory that mutates, an
-engine that decides what fires when. The distance from clause to code is where
-errors hide, and none of this machinery proves anything about all inputs. That
-is the impedance mismatch.
-
-The goal is **the SQL of domain logic**: say what a quantity *is*, not how to
-march through objects to get it.
-
-- **Set-theoretic on the surface.** Sets, indexed data, comprehensions, sums and
-  predicates, readable by the person who owns the rule.
-- **Type-theoretic underneath.** Units are checked by the compiler, and the
-  properties you state are proved for every input.
-- **Composable.** A rule is a definition, and definitions build on definitions.
-- **No Rete network, no Java boilerplate, no opaque aggregates, no mutable
-  caches.**
-
-Types alone do not make a rule correct. They reject nonsense such as adding
-megawatts to dollars, and theorems settle what you take the trouble to state.
-That the formulas say what the drafter meant still takes a reader, which is why
-the surface matters.
-
-Today the foundation exists: typed, unit-checked, proved definitions in plain
-Lean. The surface a domain expert could write unaided is the next thing to
-build. Lean is the host because it can check the proofs; the finished program
-compiles to a native command line.
-
-## The specimen
 
 Lean4BRMS asks what happens when the rule is written once, in a language
 precise enough to execute and to reason about. The specimen is
@@ -69,7 +29,8 @@ and proves that the shares sum to 1 and the charges recover the reserve cost.
 The document first presents the appendix, then shows in detail why
 DDD and conventional BRMSs fit it poorly, what a modelling language such as AMPL gets right and what it lacks,
 why Lean 4 is a good host, and how formal definitions could enter binding
-documents. Instructions for running and querying the model follow.
+documents. It closes with what building the model showed, then instructions for
+running and querying it.
 
 **Status.** This is a study, not an official text or a settlement system. The
 published market rules govern. All example data is invented.
@@ -154,6 +115,76 @@ param RRS {g in GRF} :=
 This listing has not been run through AMPL. A transliteration of it gives the
 same shares as the Lean code on the example data.
 
+## The rule language
+
+This is Appendix 7A as it appears in `ReserveResponsibilityShares/Rules.lean`.
+It is not a listing for illustration: Lean compiles it.
+
+```lean
+rules Appendix7A where
+  set GenerationRegisteredFacilities alias GRF;
+  set SecondaryContingencyUnits alias SCU within GRF;
+
+  param ScheduledPower {GRF} [MW];
+  param StandingProbabilityOfFailure alias SPF {GRF};
+  param ReserveCost [SGD];
+
+  -- A.2
+  param DispatchPeriod [h] := 0.5 [h];
+  param CutOffSize alias CSZ [MWh] := 5 [MWh];
+  param Size alias SZ {g in GRF} [MWh] := DispatchPeriod * ScheduledPower[g];
+
+  -- A.4
+  set PrimaryContingencyUnits alias PCU := {g in GRF diff SCU : SZ[g] > CSZ};
+  set TierSizes alias TIER ordered := setof {g in PCU} SZ[g];
+
+  -- A.5
+  param PrimaryReserveRequirement alias PRQ [MWh] :=
+    if card(TIER) > 0 then last(TIER) else 0;
+  param TotalReserveRequirement alias TRQ [MWh] := PRQ + sum {g in SCU} SZ[g];
+
+  -- A.6 and A.7
+  param ReserveTierQuantity alias RTQ {t in TIER} [MWh] :=
+    t - (if ord(t, TIER) = 1 then CSZ else prev(t, TIER));
+  param ReserveTierShare alias RTS {t in TIER} := RTQ[t] / (PRQ - CSZ);
+  param IntervalProbabilityWeight alias IPW {t in TIER} :=
+    sum {g in PCU : SZ[g] >= t} SPF[g];
+  check {t in TIER} : IPW[t] > 0;
+
+  -- A.8 and A.9
+  param ReserveResponsibilityShare alias RRS {g in GRF} :=
+    if g in SCU then SZ[g] / TRQ
+    else if g in PCU then
+      PRQ / TRQ * SPF[g] * sum {t in TIER : t <= SZ[g]} RTS[t] / IPW[t]
+    else 0;
+  check : TRQ > 0;
+  check : sum {g in GRF} RRS[g] = 1;
+
+  -- Money
+  param ReserveCharge {g in GRF} [SGD] := RRS[g] * ReserveCost;
+```
+
+A `rules` block expands into ordinary Lean:
+
+- `Appendix7A.Data`, a structure holding the inputs (`set` and `param`
+  declarations without `:=`).
+- One definition per derived set or parameter, such as
+  `Appendix7A.IntervalProbabilityWeight`, so any of them can be asked for.
+- `Appendix7A.Checks`, the conjunction of every `check` and `within`.
+
+Compared with AMPL, it adds `alias` for the rule's abbreviations and `[unit]` on
+declarations and literals. A declaration whose computed unit differs from the
+stated one does not compile. `ord` and `prev` name their set explicitly.
+
+It covers what this rule needs and no more: one index per parameter, `sum`,
+`setof`, `diff` and a filtered set. It has no bounds such as `>= 0`, and index
+sets on inputs are not enforced.
+
+`Conformance.lean` compares it exactly with the reference model in `Model.lean`,
+on which the theorems are proved, over generated intervals. That is a test. A
+proof that the two are equal is still to be written, and the command line runs
+the reference model.
+
 ## What AMPL needs, and what this repo provides
 
 AMPL was designed to state optimisation models. This rule optimises nothing,
@@ -167,18 +198,17 @@ and a binding rule asks for more than a solver does.
 | Explanation | A participant asks why it pays | `Why`, tier by tier |
 | What-if | A participant asks what would change | `WhatIf`, `Difference`, `Invoice` |
 | Stated preconditions | The text can be silent where the maths is not | `WellPosed` |
-| AMPL-like surface syntax | So that a rules drafter can read it | **Not yet.** The rule is plain Lean functions |
+| AMPL-like surface syntax | So that a rules drafter can read it | `rules` blocks |
 
 ## Why host it in Lean 4
 
 - **One language** for the rule, its data checks, its proofs and the questions
-  put to it. There is no second model to keep in step.
+  put to it, all checked together by one build.
 - **Proofs are checked by the build.** An amendment that breaks a theorem you
   rely on does not compile.
-- **The syntax is extensible.** Lean macros and elaborators can host an
-  AMPL-like notation, as
-  [Lean4AMPL](https://github.com/excubiteur/Lean4AMPL) does for optimisation
-  models. The definitions here can serve as its reference semantics.
+- **The syntax is extensible.** The rule language here is a few Lean macros, in
+  the manner of [Lean4AMPL](https://github.com/excubiteur/Lean4AMPL), which
+  does the same for optimisation models.
 - **The type system carries the units.**
 - **It compiles** to a native command-line program.
 
@@ -205,6 +235,36 @@ is a language for literate programming of legislation; its authors
 benefits computation and finding a bug in the official implementation. Catala
 is built around default and exception logic, which matters for clauses of the
 "subject to section 10.3.3" kind. This repo does not model those.
+
+## What building it showed
+
+**The appendix was never a domain model.** It is a chain of definitions over two
+small tables. Written as definitions it takes a few dozen lines. There is no
+object in it waiting to be discovered, and no rule waiting to fire. DDD and
+rules engines are sound tools for other shapes of problem.
+
+**The arithmetic was the easy part.** The work, and the value, lay in what the
+text leaves unsaid: a largest unit that cannot fail, an interval with no primary
+unit, ties, rounding. Charges on 10,000 SGD, rounded to the cent, add up to
+9,999.99. A programmer can settle each of these silently. A proof will not go
+through until the assumption is written down, and rounding shows as soon as the
+numbers are exact.
+
+**Formulation matters more than tooling.** Indexing tiers by distinct unit size
+makes the tie problem disappear. No engine or type system finds that for you.
+
+**The short rules have a long tail.** They stand on a rule language and a unit
+system that someone has to maintain, and the compiler's error messages are
+written for Lean programmers, not for rules drafters.
+
+**Proof is not yet where the reader is.** The theorems hold for the reference
+model. The rules a reader sees are only tested against it. Until the two are
+proved equal, or the theorems are restated on the rules, the guarantee has a
+gap.
+
+**The central claim is untested.** The rules look readable. No domain expert has
+yet read them, let alone written any. One rule set also does not make a
+language: the next should be small, unlike this one and full of exceptions.
 
 ## Run
 
@@ -305,7 +365,10 @@ theorem SharesSumToOne (Interval : MarketInterval) (Valid : WellPosed Interval) 
 | File | Contents |
 |---|---|
 | `ReserveResponsibilityShares/Units.lean` | Quantities and units |
-| `ReserveResponsibilityShares/Model.lean` | The rule and the aliases |
+| `ReserveResponsibilityShares/Rules.lean` | **Appendix 7A in the rule language** |
+| `ReserveResponsibilityShares/RuleLanguage.lean` | The rule language |
+| `ReserveResponsibilityShares/Conformance.lean` | Rules against the reference model |
+| `ReserveResponsibilityShares/Model.lean` | Reference model and aliases |
 | `ReserveResponsibilityShares/Theorems.lean` | Proofs: shares sum to 1, charges recover cost |
 | `ReserveResponsibilityShares/Questions.lean` | Reports, explanations, what-ifs |
 | `ReserveResponsibilityShares/Parse.lean` | CSV reader |
@@ -333,8 +396,9 @@ Check the output against EMC settlement figures before relying on it.
 
 ## Theorems worth proving next
 
-1. Shares are never negative.
-2. Reordering the input does not change any unit's share.
-3. Of two PCUs with the same SPF, the larger never pays less.
-4. Raising a PCU's own size never lowers its share.
-5. The tier lines of `Why` sum to `RRS`.
+1. `Appendix7A` equals the reference model on every well-posed interval.
+2. Shares are never negative.
+3. Reordering the input does not change any unit's share.
+4. Of two PCUs with the same SPF, the larger never pays less.
+5. Raising a PCU's own size never lowers its share.
+6. The tier lines of `Why` sum to `RRS`.

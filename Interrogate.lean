@@ -34,6 +34,13 @@ def ExchangeRate : Quantity (SingaporeMoney.Divide UnitedStatesMoney) := ⟨13/1
 def Converted : Quantity SingaporeMoney := ExchangeRate * ((7500 : Rat) * USD)
 #guard Converted = 9750 * SGD
 
+-- Every definition in `Rules.lean` can be asked for by name.
+def Input : Appendix7A.Data := RuleInput Example Cost
+#eval Appendix7A.Checks Input
+#eval (Appendix7A.TierSizes Input).map fun Size =>
+  (FormatQuantity Size, FormatDecimal (Appendix7A.IntervalProbabilityWeight Input Size).Value)
+#eval FormatQuantity (Appendix7A.ReserveCharge Input "CCGT2") 2
+
 -- These do not type check, and the build verifies that they do not.
 #check_failure Cost + (7500 : Rat) * USD
 #check_failure CSZ + (5 : Rat) * MW

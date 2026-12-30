@@ -3,3 +3,5 @@ import ReserveResponsibilityShares.Model
 import ReserveResponsibilityShares.Theorems
 import ReserveResponsibilityShares.Parse
 import ReserveResponsibilityShares.Questions
+import ReserveResponsibilityShares.Rules
+import ReserveResponsibilityShares.Conformance
