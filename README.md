@@ -1,11 +1,26 @@
 # Lean4BRMS
 
-A framework for business rules as definitions that run and can be proved, in
-Lean 4: units of measure and an AMPL-like rule language, in `Lean4BRMS/`. Two
-rule sets use it: `ReserveResponsibilityShares` (Singapore) and
-`WesternAustraliaStudy` (a study of a Western Australian draft). A companion
-study, `SalesStudy`, takes the units somewhere new: they depend on the data, so
-that every product has its own unit and every country its own currency.
+If you come from Lean or type theory: here is a small rule language, built from
+macros, whose `rules` blocks expand into ordinary definitions. The theorems are
+about those very definitions, not about a model of them. Quantities are exact
+rationals in types indexed by their dimension. The indices range from fixed
+units, which Lean computes, to units that depend on a member of a run-time set,
+which it cannot compute and which are cancelled symbolically.
+
+If you write software for a living: business rules that move money usually
+exist twice, once as a document and once as code, and the two drift apart. Here
+a rule is written once, in a form that reads much like the document and also
+runs. Adding megawatts to dollars, or one product's quantity to another's, stops
+the build instead of showing up on an invoice. Some properties, such as charges
+adding up to the cost being recovered, are proved for all valid data rather
+than tested on samples.
+
+Lean4BRMS is that framework: units of measure and an AMPL-like rule language, in
+Lean 4, in `Lean4BRMS/`. Two rule sets use it: `ReserveResponsibilityShares`
+(Singapore) and `WesternAustraliaStudy` (a study of a Western Australian draft).
+A companion study, `SalesStudy`, takes the units somewhere new: they depend on
+the data, so that every product has its own unit and every country its own
+currency.
 
 In plain terms, units as dependent types are units created at run time. A new
 product in the data brings its own unit with it, and the rules need no change.
