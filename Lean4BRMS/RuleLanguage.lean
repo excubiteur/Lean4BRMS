@@ -1,10 +1,10 @@
 import Lean
-import ReserveResponsibilityShares.Model
+import Lean4BRMS.Units
 
 /-! An AMPL-like rule language. A `rules` block expands into a `Data` structure
 for its inputs, one Lean definition for each derived set or parameter, and
 `Checks`. -/
-namespace ReserveResponsibilityShares.RuleLanguage
+namespace Lean4BRMS.RuleLanguage
 open Lean
 
 /-- The type of the members of a set. -/
@@ -13,8 +13,21 @@ abbrev Element {A : Type} (_ : List A) : Type := A
 /-- A function indexed by a set. The set fixes the argument's type. -/
 def Over {A B : Type} (_ : List A) (Value : A → B) : A → B := Value
 
-def Predecessor {Of : Dimension} (Member : Quantity Of) (Set : List (Quantity Of)) : Quantity Of :=
-  (Set[Set.idxOf Member - 1]?).getD 0
+def Predecessor {A : Type} [BEq A] [Inhabited A] (Member : A) (Set : List A) : A :=
+  (Set[Set.idxOf Member - 1]?).getD default
+
+def Successor {A : Type} [BEq A] [Inhabited A] (Member : A) (Set : List A) : A :=
+  (Set[Set.idxOf Member + 1]?).getD default
+
+/-- Members in order of a key. The sort is stable: ties keep their order. -/
+def SortedBy {A : Type} {Of : Dimension} (Key : A → Quantity Of) (Reversed : Bool)
+    (Set : List A) : List A :=
+  Set.mergeSort fun Left Right =>
+    if Reversed then decide (Key Right ≤ Key Left) else decide (Key Left ≤ Key Right)
+
+/-- The largest of some quantities; zero when there are none. -/
+def Largest {Of : Dimension} (Values : List (Quantity Of)) : Quantity Of :=
+  Values.foldr (fun Value Rest => if Value ≤ Rest then Rest else Value) 0
 
 def Ordered {Of : Dimension} (Values : List (Quantity Of)) : List (Quantity Of) :=
   (Values.mergeSort fun Left Right => decide (Left ≤ Right)).eraseDups
@@ -23,14 +36,28 @@ def Ordered {Of : Dimension} (Values : List (Quantity Of)) : List (Quantity Of) 
 def InUnit (Of : Dimension) {Computed : Dimension} (Amount : Quantity Computed)
     (_Same : Computed = Of) : Quantity Of := ⟨Amount.Value⟩
 
+/-- Addition and subtraction in rules. Units need only be equal once their
+exponents are computed: `a * b + c * d` is fine when both products have one unit. -/
+@[reducible] def Plus {Of Other : Dimension} (Left : Quantity Of) (Right : Quantity Other)
+    (_Same : Other = Of) : Quantity Of := Left + ⟨Right.Value⟩
+
+@[reducible] def Minus {Of Other : Dimension} (Left : Quantity Of) (Right : Quantity Other)
+    (_Same : Other = Of) : Quantity Of := Left - ⟨Right.Value⟩
+
 declare_syntax_cat ruleUnit (behavior := symbol)
 syntax &"MW" : ruleUnit
 syntax &"h" : ruleUnit
 syntax &"MWh" : ruleUnit
 syntax &"SGD" : ruleUnit
 syntax &"USD" : ruleUnit
+syntax &"AUD" : ruleUnit
 
 declare_syntax_cat ruleExpr (behavior := symbol)
+
+/-- What can be ranged over: a set, or one member of an indexed set. -/
+declare_syntax_cat ruleDomain
+syntax ident : ruleDomain
+syntax ident noWs "[" ruleExpr "]" : ruleDomain
 syntax num : ruleExpr
 syntax num " [" ruleUnit "]" : ruleExpr
 syntax scientific " [" ruleUnit "]" : ruleExpr
@@ -46,11 +73,15 @@ syntax:50 ruleExpr:51 " <= " ruleExpr:51 : ruleExpr
 syntax:50 ruleExpr:51 " < " ruleExpr:51 : ruleExpr
 syntax:50 ruleExpr:51 " >= " ruleExpr:51 : ruleExpr
 syntax:50 ruleExpr:51 " > " ruleExpr:51 : ruleExpr
-syntax:50 ruleExpr:51 " in " ident : ruleExpr
+syntax:50 ruleExpr:51 " in " ruleDomain : ruleExpr
 syntax "if " ruleExpr " then " ruleExpr " else " ruleExpr : ruleExpr
-syntax &"sum" " {" ident " in " ident (" : " ruleExpr)? "} " ruleExpr:70 : ruleExpr
+syntax &"sum" " {" ident " in " ruleDomain (" : " ruleExpr)? "} " ruleExpr:70 : ruleExpr
+syntax &"max" " {" ident " in " ruleDomain (" : " ruleExpr)? "} " ruleExpr:70 : ruleExpr
+syntax &"count" " {" ident " in " ruleDomain (" : " ruleExpr)? "}" : ruleExpr
 syntax &"card" "(" ident ")" : ruleExpr
+syntax &"first" "(" ident ")" : ruleExpr
 syntax &"last" "(" ident ")" : ruleExpr
+syntax &"next" "(" ident ", " ident ")" : ruleExpr
 syntax &"ord" "(" ident ", " ident ")" : ruleExpr
 syntax &"prev" "(" ident ", " ident ")" : ruleExpr
 
@@ -58,14 +89,24 @@ declare_syntax_cat ruleSet (behavior := symbol)
 syntax "{" ident " in " ident (&"diff" ident)? " : " ruleExpr "}" : ruleSet
 syntax &"setof" " {" ident " in " ident "} " ruleExpr : ruleSet
 
+declare_syntax_cat ruleOrder (behavior := symbol)
+syntax &"ordered" &"by" (&"reversed")? ident : ruleOrder
+
 declare_syntax_cat ruleStatement (behavior := symbol)
 syntax &"set" ident (&"alias" ident)? ";" : ruleStatement
 syntax &"set" ident (&"alias" ident)? &"within" ident ";" : ruleStatement
-syntax &"set" ident (&"alias" ident)? (&"ordered")? " := " ruleSet ";" : ruleStatement
+syntax &"set" ident (&"alias" ident)? " {" ident "}" &"within" ident ";" : ruleStatement
+syntax &"set" ident (&"alias" ident)? (&"ordered")? " := " ruleSet (ruleOrder)? ";" : ruleStatement
+syntax &"require" (" {" ident " in " ident "}")? " : " ruleExpr ";" : ruleStatement
 syntax &"param" ident (&"alias" ident)? (" {" ident "}")? (" [" ruleUnit "]")? ";" : ruleStatement
 syntax &"param" ident (&"alias" ident)? (" [" ruleUnit "]")? " := " ruleExpr ";" : ruleStatement
 syntax &"param" ident (&"alias" ident)? " {" ident " in " ident "}" (" [" ruleUnit "]")?
   " := " ruleExpr ";" : ruleStatement
+-- `func` is for defined quantities only; `param` declares inputs and may also define.
+syntax &"func" ident (&"alias" ident)? (" [" ruleUnit "]")? " := " ruleExpr ";" : ruleStatement
+syntax &"func" ident (&"alias" ident)? " {" ident " in " ident "}" (" [" ruleUnit "]")?
+  " := " ruleExpr ";" : ruleStatement
+syntax &"func" ident (&"alias" ident)? (" {" ident "}")? (" [" ruleUnit "]")? ";" : ruleStatement
 syntax &"check" (" {" ident " in " ident "}")? " : " ruleExpr ";" : ruleStatement
 
 private def DimensionOf : Option (TSyntax `ruleUnit) → MacroM Term
@@ -76,6 +117,7 @@ private def DimensionOf : Option (TSyntax `ruleUnit) → MacroM Term
     | "MWh" => `(Energy)
     | "SGD" => `(SingaporeMoney)
     | "USD" => `(UnitedStatesMoney)
+    | "AUD" => `(AustralianMoney)
     | _ => Macro.throwErrorAt Unit "unknown unit"
 
 private def UnitValue (Unit : TSyntax `ruleUnit) : MacroM Term :=
@@ -85,8 +127,10 @@ private def UnitValue (Unit : TSyntax `ruleUnit) : MacroM Term :=
     | "MWh" => `(MegawattHour)
     | "SGD" => `(SingaporeDollar)
     | "USD" => `(UnitedStatesDollar)
+    | "AUD" => `(AustralianDollar)
     | _ => Macro.throwErrorAt Unit "unknown unit"
 
+mutual
 partial def Expand (Source : TSyntax `ruleExpr) : MacroM Term := do
   match Source with
   | `(ruleExpr| $Number:num) => `($Number)
@@ -97,29 +141,59 @@ partial def Expand (Source : TSyntax `ruleExpr) : MacroM Term := do
   | `(ruleExpr| ($Inner)) => `(($(← Expand Inner)))
   | `(ruleExpr| $L * $R) => `($(← Expand L) * $(← Expand R))
   | `(ruleExpr| $L / $R) => `($(← Expand L) / $(← Expand R))
-  | `(ruleExpr| $L + $R) => `($(← Expand L) + $(← Expand R))
-  | `(ruleExpr| $L - $R) => `($(← Expand L) - $(← Expand R))
+  | `(ruleExpr| $L + $R) => `(Plus $(← Expand L) $(← Expand R) (by rfl))
+  | `(ruleExpr| $L - $R) => `(Minus $(← Expand L) $(← Expand R) (by rfl))
   | `(ruleExpr| $L = $R) => `($(← Expand L) = $(← Expand R))
   | `(ruleExpr| $L <= $R) => `($(← Expand L) ≤ $(← Expand R))
   | `(ruleExpr| $L < $R) => `($(← Expand L) < $(← Expand R))
   | `(ruleExpr| $L >= $R) => `($(← Expand R) ≤ $(← Expand L))
   | `(ruleExpr| $L > $R) => `($(← Expand R) < $(← Expand L))
-  | `(ruleExpr| $Member in $Set:ident) => `(List.contains $Set $(← Expand Member) = true)
+  | `(ruleExpr| $Member in $Set:ruleDomain) => do
+    let Members ← ExpandDomain Set
+    `(List.contains $Members $(← Expand Member) = true)
   | `(ruleExpr| if $C then $T else $F) => do
     let Condition ← Expand C
     let Then ← Expand T
     let Else ← Expand F
     `(if $Condition then $Then else $Else)
-  | `(ruleExpr| sum {$I:ident in $Set:ident $[: $Condition]?} $Body) => do
-    let Members ← match Condition with
-      | none => `($Set)
-      | some C => `(List.filter (fun ($I : Element $Set) => decide $(← Expand C)) $Set)
-    `(Total (List.map (fun ($I : Element $Set) => $(← Expand Body)) $Members))
+  | `(ruleExpr| sum {$I:ident in $Set:ruleDomain $[: $Condition]?} $Body) => do
+    let (Members, Value) ← ExpandRange I Set Condition Body
+    `(Total (List.map $Value $Members))
+  | `(ruleExpr| max {$I:ident in $Set:ruleDomain $[: $Condition]?} $Body) => do
+    let (Members, Value) ← ExpandRange I Set Condition Body
+    `(Largest (List.map $Value $Members))
+  | `(ruleExpr| count {$I:ident in $Set:ruleDomain $[: $Condition]?}) => do
+    let Members ← ExpandMembers I Set Condition
+    `((⟨(List.length $Members : Rat)⟩ : Quantity Dimensionless))
   | `(ruleExpr| card($Set:ident)) => `(List.length $Set)
-  | `(ruleExpr| last($Set:ident)) => `((List.getLast? $Set).getD 0)
+  | `(ruleExpr| first($Set:ident)) => `((List.head? $Set).getD default)
+  | `(ruleExpr| last($Set:ident)) => `((List.getLast? $Set).getD default)
+  | `(ruleExpr| next($Member:ident, $Set:ident)) => `(Successor $Member $Set)
   | `(ruleExpr| ord($Member:ident, $Set:ident)) => `(List.idxOf $Member $Set + 1)
   | `(ruleExpr| prev($Member:ident, $Set:ident)) => `(Predecessor $Member $Set)
   | _ => Macro.throwErrorAt Source "unsupported expression"
+
+partial def ExpandDomain (Source : TSyntax `ruleDomain) : MacroM Term := do
+  match Source with
+  | `(ruleDomain| $Name:ident) => `($Name)
+  | `(ruleDomain| $Name:ident[$Index]) => `($Name $(← Expand Index))
+  | _ => Macro.throwErrorAt Source "unsupported domain"
+
+partial def ExpandMembers (I : Ident) (Set : TSyntax `ruleDomain)
+    (Condition : Option (TSyntax `ruleExpr)) : MacroM Term := do
+  let Domain ← ExpandDomain Set
+  match Condition with
+  | none => return Domain
+  | some C => `(List.filter (fun ($I : Element $Domain) => decide $(← Expand C)) $Domain)
+
+partial def ExpandRange (I : Ident) (Set : TSyntax `ruleDomain)
+    (Condition : Option (TSyntax `ruleExpr)) (Body : TSyntax `ruleExpr) :
+    MacroM (Term × Term) := do
+  let Domain ← ExpandDomain Set
+  let Members ← ExpandMembers I Set Condition
+  let Value ← `(fun ($I : Element $Domain) => $(← Expand Body))
+  return (Members, Value)
+end
 
 private def ExpandSet (Source : TSyntax `ruleSet) (IsOrdered : Bool) : MacroM Term := do
   match Source with
@@ -151,7 +225,16 @@ macro_rules
     let mut Bindings : Array Binding := #[]
     let mut Definitions : Array (TSyntax `command) := #[]
     let mut Checks : Term ← `(true)
-    for Statement in Statements do
+    let mut Requirements : Term ← `(true)
+    for Source in Statements do
+      let Statement : TSyntax `ruleStatement ← match Source with
+        | `(ruleStatement| func $N:ident $[alias $A:ident]? $[[$U]]? := $E ;) =>
+          `(ruleStatement| param $N:ident $[alias $A:ident]? $[[$U]]? := $E ;)
+        | `(ruleStatement| func $N:ident $[alias $A:ident]? {$I:ident in $S:ident} $[[$U]]? := $E ;) =>
+          `(ruleStatement| param $N:ident $[alias $A:ident]? {$I:ident in $S:ident} $[[$U]]? := $E ;)
+        | `(ruleStatement| func $N:ident $[alias $_:ident]? $[{$_:ident}]? $[[$_]]? ;) =>
+          Macro.throwErrorAt N s!"func {N.getId} has no definition; declare an input with param"
+        | _ => pure Source
       -- (name, alias, value if derived, type if input)
       let mut Declared : Option (Ident × Option Ident × Option Term × Option Term) := none
       match Statement with
@@ -162,8 +245,26 @@ macro_rules
           (← `(List.all (($Input).$N:ident) fun Member => List.contains $Parent Member))
         Checks ← `($Checks && $Test)
         Declared := some (N, A, none, some (← `(List String)))
-      | `(ruleStatement| set $N:ident $[alias $A:ident]? $[ordered%$O]? := $S:ruleSet ;) =>
-        Declared := some (N, A, some (← ExpandSet S O.isSome), none)
+      | `(ruleStatement| set $N:ident $[alias $A:ident]? {$Index:ident} within $Parent:ident ;) =>
+        let Test ← Wrap Bindings (← `(List.all $Index fun Key =>
+          List.all (($Input).$N:ident Key) fun Member => List.contains $Parent Member))
+        Checks ← `($Checks && $Test)
+        Declared := some (N, A, none, some (← `(String → List String)))
+      | `(ruleStatement| set $N:ident $[alias $A:ident]? $[ordered%$O]? := $S:ruleSet $[$Order:ruleOrder]? ;) =>
+        let mut Set ← ExpandSet S O.isSome
+        if let some Order := Order then
+          match Order with
+          | `(ruleOrder| ordered by $[reversed%$R]? $Key:ident) =>
+            let Reversed ← if R.isSome then `(true) else `(false)
+            Set ← `(SortedBy $Key $Reversed $Set)
+          | _ => Macro.throwErrorAt Order "unsupported order"
+        Declared := some (N, A, some Set, none)
+      | `(ruleStatement| require $[{$I:ident in $S:ident}]? : $E ;) =>
+        let Test ← match I, S with
+          | some I, some S => `(List.all $S fun ($I : Element $S) => decide $(← Expand E))
+          | _, _ => `(decide $(← Expand E))
+        let Whole ← Wrap Bindings Test
+        Requirements ← `($Requirements && $Whole)
       | `(ruleStatement| param $N:ident $[alias $A:ident]? $[{$Over:ident}]? $[[$U]]? ;) =>
         let Of ← DimensionOf U
         let Type_ ← match Over with
@@ -200,6 +301,10 @@ macro_rules
     let Structure ← `(command| structure $DataName where $[($Names : $Types)]*)
     let CheckName := mkIdent (Block.getId ++ `Checks)
     let CheckDefinition ← `(command| def $CheckName ($Input : $DataName) : Bool := $Checks)
-    return mkNullNode (#[Structure.raw] ++ Definitions.map (·.raw) ++ #[CheckDefinition.raw])
+    let RequirementName := mkIdent (Block.getId ++ `Requirements)
+    let RequirementDefinition ←
+      `(command| def $RequirementName ($Input : $DataName) : Bool := $Requirements)
+    return mkNullNode (#[Structure.raw] ++ Definitions.map (·.raw)
+      ++ #[CheckDefinition.raw, RequirementDefinition.raw])
 
-end ReserveResponsibilityShares.RuleLanguage
+end Lean4BRMS.RuleLanguage

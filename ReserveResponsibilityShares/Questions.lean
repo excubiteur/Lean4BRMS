@@ -1,86 +1,90 @@
-import ReserveResponsibilityShares.Model
+import ReserveResponsibilityShares.Rules
+import Lean4BRMS.Text
 
-/-! Questions to put to an interval. -/
+/-! Questions to put to an interval. Every figure comes from the rules. -/
 namespace ReserveResponsibilityShares
-
-/-- Decimal rendering for reading; all arithmetic stays exact. -/
-def FormatDecimal (Value : Rat) (Places : Nat := 4) : String :=
-  let Scale := 10 ^ Places
-  let Rounded := (Value.num.natAbs * Scale * 2 + Value.den) / (2 * Value.den)
-  let Digits := toString (Rounded % Scale)
-  let Padded := "".pushn '0' (Places - Digits.length) ++ Digits
-  (if Value.num < 0 && Rounded != 0 then "-" else "") ++ s!"{Rounded / Scale}.{Padded}"
-
-def FormatPercentage (Share : Quantity Dimensionless) : String :=
-  FormatDecimal (100 * Share.Value) ++ " %"
-
-/-- The unit printed is read off the type, so it cannot disagree with the value. -/
-def FormatQuantity {Of : Dimension} (Amount : Quantity Of) (Places : Nat := 4) : String :=
-  s!"{FormatDecimal Amount.Value Places} {Of.Symbol}"
+open Lean4BRMS
 
 /-- Who pays what? -/
-def Report (Interval : MarketInterval) : String :=
-  let Header := s!"PRQ {FormatQuantity (PRQ Interval)}  SRQ {FormatQuantity (SRQ Interval)}  \
-    TRQ {FormatQuantity (TRQ Interval)}"
-  let Rows := (AllShares Interval).map fun (Unit, Share) =>
-    let Kind := if Unit.IsSCU then "SCU" else if IsPCU Unit then "PCU" else "-"
-    s!"{Unit.Name}\t{Kind}\t{FormatQuantity Unit.SZ}\t{FormatPercentage Share}"
+def Report (Interval : Appendix7A.Data) : String :=
+  let SZ := Appendix7A.Size Interval
+  let PCU := Appendix7A.PrimaryContingencyUnits Interval
+  let RRS := Appendix7A.ReserveResponsibilityShare Interval
+  let Header :=
+    s!"PRQ {FormatQuantity (Appendix7A.PrimaryReserveRequirement Interval)}  \
+      SRQ {FormatQuantity (Appendix7A.SecondaryReserveRequirement Interval)}  \
+      TRQ {FormatQuantity (Appendix7A.TotalReserveRequirement Interval)}"
+  let Rows := Interval.GenerationRegisteredFacilities.map fun Name =>
+    let Kind := if Interval.SecondaryContingencyUnits.contains Name then "SCU"
+      else if PCU.contains Name then "PCU" else "-"
+    s!"{Name}\t{Kind}\t{FormatQuantity (SZ Name)}\t{FormatPercentage (RRS Name)}"
   "\n".intercalate (Header :: Rows)
 
-/-- How much money, and at what effective price per MWh of the unit's size? -/
-def Invoice (Interval : MarketInterval) (ReserveCost : Quantity SingaporeMoney) : String :=
-  let Rows := (ReserveCharges Interval ReserveCost).map fun (Unit, Charge) =>
-    let Rate := if 0 < Unit.SZ then FormatQuantity (Charge / Unit.SZ) 2 else "-"
-    s!"{Unit.Name}\t{FormatQuantity Charge 2}\t{Rate}"
-  "\n".intercalate (s!"Reserve cost {FormatQuantity ReserveCost 2}" :: Rows)
-
 /-- Why does this unit pay that? -/
-def Why (Interval : MarketInterval) (Name : String) : String :=
-  match Interval.find? (·.Name == Name) with
-  | none => s!"no unit '{Name}'"
-  | some Unit =>
-    let Share := FormatPercentage (RRS Interval Name)
-    if Unit.IsSCU then
-      s!"{Name} is an SCU: SZ / TRQ = {FormatQuantity Unit.SZ} / \
-        {FormatQuantity (TRQ Interval)} = {Share} (A.8.1)"
-    else if !IsPCU Unit then
-      s!"{Name}: size {FormatQuantity Unit.SZ} is not above CSZ, so it pays no reserve (A.4.1)"
-    else
-      let Units := PCUs Interval
-      let Position := Units.findIdx (·.Name == Name)
-      let Tiers := ReserveTiers (PRQ Interval - CSZ) 0 Units
-      let Lines := (Tiers.zipIdx.drop Position).map fun (Tier, Index) =>
+def Why (Interval : Appendix7A.Data) (Name : String) : String :=
+  if !Interval.GenerationRegisteredFacilities.contains Name then s!"no unit '{Name}'" else
+  let SZ := Appendix7A.Size Interval
+  let PCU := Appendix7A.PrimaryContingencyUnits Interval
+  let TRQ := Appendix7A.TotalReserveRequirement Interval
+  let Share := FormatPercentage (Appendix7A.ReserveResponsibilityShare Interval Name)
+  if Interval.SecondaryContingencyUnits.contains Name then
+    s!"{Name} is an SCU: SZ / TRQ = {FormatQuantity (SZ Name)} / {FormatQuantity TRQ} \
+      = {Share} (A.8.1)"
+  else if !PCU.contains Name then
+    s!"{Name}: size {FormatQuantity (SZ Name)} is not above CSZ, so it pays no reserve (A.4.1)"
+  else
+    let PRQ := Appendix7A.PrimaryReserveRequirement Interval
+    let Lines := (Appendix7A.TierSizes Interval).reverse.zipIdx.filterMap fun (Tier, Index) =>
+      if Tier ≤ SZ Name then
+        let Lower := Tier - Appendix7A.ReserveTierQuantity Interval Tier
         let Part : Quantity Dimensionless :=
-          PRQ Interval / TRQ Interval * Unit.SPF * (Tier.RTS / Tier.IPW)
-        let Payers := ", ".intercalate ((Units.take (Index + 1)).map (·.Name))
-        s!"tier {Index + 1}: {FormatDecimal Tier.LowerSize.Value}..{FormatQuantity Tier.UpperSize}, \
+          PRQ / TRQ * Interval.StandingProbabilityOfFailure Name *
+            (Appendix7A.ReserveTierShare Interval Tier
+              / Appendix7A.IntervalProbabilityWeight Interval Tier)
+        let Payers := ", ".intercalate (PCU.filter fun Other => decide (Tier ≤ SZ Other))
+        some s!"tier {Index + 1}: {FormatDecimal Lower.Value}..{FormatQuantity Tier}, \
           shared by {Payers}: {FormatPercentage Part}"
-      "\n".intercalate
-        (s!"{Name} is PCU {Position + 1} of {Units.length}: {Share} (A.9.1)" :: Lines)
+      else none
+    "\n".intercalate (s!"{Name} is a PCU: {Share} (A.9.1)" :: Lines)
 
-def Modify (Interval : MarketInterval) (Name : String) (Change : GRF → GRF) : MarketInterval :=
-  Interval.map fun Unit => if Unit.Name == Name then Change Unit else Unit
+def WithSchedule (Interval : Appendix7A.Data) (Name : String) (Scheduled : Quantity Power) :
+    Appendix7A.Data :=
+  { Interval with ScheduledPower := fun Other =>
+      if Other == Name then Scheduled else Interval.ScheduledPower Other }
+
+def WithoutSecondary (Interval : Appendix7A.Data) (Name : String) : Appendix7A.Data :=
+  { Interval with
+    SecondaryContingencyUnits := Interval.SecondaryContingencyUnits.filter (· != Name) }
 
 /-- What changes between two versions of an interval? -/
-def Difference (Before After : MarketInterval) : String :=
-  let Rows := Before.filterMap fun Unit =>
-    let Old := RRS Before Unit.Name
-    let New := RRS After Unit.Name
-    if Old == New then none
-    else some s!"{Unit.Name}\t{FormatPercentage Old} → {FormatPercentage New}"
+def Difference (Before After : Appendix7A.Data) : String :=
+  let Old := Appendix7A.ReserveResponsibilityShare Before
+  let New := Appendix7A.ReserveResponsibilityShare After
+  let Rows := Before.GenerationRegisteredFacilities.filterMap fun Name =>
+    if Old Name == New Name then none
+    else some s!"{Name}\t{FormatPercentage (Old Name)} → {FormatPercentage (New Name)}"
   if Rows.isEmpty then "no change" else "\n".intercalate Rows
 
-/-- What if this unit were scheduled at this many MW? -/
-def WhatIf (Interval : MarketInterval) (Name : String) (Scheduled : Quantity Power) : String :=
-  Difference Interval
-    (Modify Interval Name fun Unit => { Unit with Size := SizeFromSchedule Scheduled })
+/-- What if this unit were scheduled differently? -/
+def WhatIf (Interval : Appendix7A.Data) (Name : String) (Scheduled : Quantity Power) : String :=
+  Difference Interval (WithSchedule Interval Name Scheduled)
+
+/-- How much money, and at what effective price per MWh of the unit's size? -/
+def Invoice (Interval : Appendix7A.Data) (ReserveCost : Quantity SingaporeMoney) : String :=
+  let Priced := { Interval with ReserveCost := ReserveCost }
+  let Charges := Appendix7A.ReserveCharge Priced
+  let SZ := Appendix7A.Size Priced
+  let Rows := Priced.GenerationRegisteredFacilities.map fun Name =>
+    let Rate := if 0 < SZ Name then FormatQuantity (Charges Name / SZ Name) 2 else "-"
+    s!"{Name}\t{FormatQuantity (Charges Name) 2}\t{Rate}"
+  "\n".intercalate (s!"Reserve cost {FormatQuantity ReserveCost 2}" :: Rows)
 
 /-- Smallest whole-MW schedule in `0..Maximum` at which the unit's share reaches
 `Target`. A plain scan, so it assumes nothing about monotonicity. -/
-def SmallestScheduleReaching (Interval : MarketInterval) (Name : String) (Target : Quantity Dimensionless)
-    (Maximum : Nat := 1000) : Option Nat :=
+def SmallestScheduleReaching (Interval : Appendix7A.Data) (Name : String)
+    (Target : Quantity Dimensionless) (Maximum : Nat := 1000) : Option Nat :=
   (List.range (Maximum + 1)).find? fun Megawatts =>
-    let Changed := Modify Interval Name fun Unit => { Unit with Size := SizeFromSchedule ((Megawatts : Rat) * MW) }
-    decide (Target ≤ RRS Changed Name)
+    let Changed := WithSchedule Interval Name ((Megawatts : Rat) * MW)
+    decide (Target ≤ Appendix7A.ReserveResponsibilityShare Changed Name)
 
 end ReserveResponsibilityShares

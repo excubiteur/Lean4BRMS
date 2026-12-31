@@ -1,26 +1,30 @@
 /-! Quantities whose unit is part of their type. Exponents are computed by the
 type checker; at run time a quantity is just its `Rat`. -/
-namespace ReserveResponsibilityShares
+namespace Lean4BRMS
 
 structure Dimension where
   MegawattExponent : Int := 0
   HourExponent : Int := 0
   SingaporeDollarExponent : Int := 0
   UnitedStatesDollarExponent : Int := 0
+  AustralianDollarExponent : Int := 0
   deriving DecidableEq, Repr
 
 namespace Dimension
 @[reducible] def Multiply (Left Right : Dimension) : Dimension :=
   ⟨Left.MegawattExponent + Right.MegawattExponent, Left.HourExponent + Right.HourExponent,
    Left.SingaporeDollarExponent + Right.SingaporeDollarExponent,
-   Left.UnitedStatesDollarExponent + Right.UnitedStatesDollarExponent⟩
+   Left.UnitedStatesDollarExponent + Right.UnitedStatesDollarExponent,
+   Left.AustralianDollarExponent + Right.AustralianDollarExponent⟩
 @[reducible] def Divide (Left Right : Dimension) : Dimension :=
   ⟨Left.MegawattExponent - Right.MegawattExponent, Left.HourExponent - Right.HourExponent,
    Left.SingaporeDollarExponent - Right.SingaporeDollarExponent,
-   Left.UnitedStatesDollarExponent - Right.UnitedStatesDollarExponent⟩
+   Left.UnitedStatesDollarExponent - Right.UnitedStatesDollarExponent,
+   Left.AustralianDollarExponent - Right.AustralianDollarExponent⟩
 
 def Symbol (Of : Dimension) : String :=
   let Factors := [("SGD", Of.SingaporeDollarExponent), ("USD", Of.UnitedStatesDollarExponent),
+    ("AUD", Of.AustralianDollarExponent),
     ("MW", Of.MegawattExponent), ("h", Of.HourExponent)]
   let Join (List : List (String × Int)) := "·".intercalate (List.map fun (Name, Power) =>
     if Power.natAbs == 1 then Name else s!"{Name}^{Power.natAbs}")
@@ -36,6 +40,8 @@ end Dimension
 @[reducible] def Energy : Dimension := Power.Multiply Time
 @[reducible] def SingaporeMoney : Dimension := { SingaporeDollarExponent := 1 }
 @[reducible] def UnitedStatesMoney : Dimension := { UnitedStatesDollarExponent := 1 }
+
+@[reducible] def AustralianMoney : Dimension := { AustralianDollarExponent := 1 }
 
 structure Quantity (Of : Dimension) where
   Value : Rat
@@ -82,9 +88,26 @@ def Hour : Quantity Time := ⟨1⟩
 def MegawattHour : Quantity Energy := ⟨1⟩
 def SingaporeDollar : Quantity SingaporeMoney := ⟨1⟩
 def UnitedStatesDollar : Quantity UnitedStatesMoney := ⟨1⟩
+def AustralianDollar : Quantity AustralianMoney := ⟨1⟩
+abbrev AUD := AustralianDollar
 abbrev MW := Megawatt
 abbrev MWh := MegawattHour
 abbrev SGD := SingaporeDollar
 abbrev USD := UnitedStatesDollar
 
-end ReserveResponsibilityShares
+/-- Only quantities of one unit can be added up. -/
+def Total {Of : Dimension} (Values : List (Quantity Of)) : Quantity Of := Values.foldr (· + ·) 0
+
+open Quantity
+
+@[simp] theorem TotalOfEmpty {Of : Dimension} : (Total ([] : List (Quantity Of))) = 0 := rfl
+@[simp] theorem TotalOfCons {Of : Dimension} (Head : Quantity Of) (Tail) :
+    Total (Head :: Tail) = Head + Total Tail := rfl
+
+theorem TotalOfAppend {Of : Dimension} (Left Right : List (Quantity Of)) :
+    (Total (Left ++ Right)).Value = (Total Left).Value + (Total Right).Value := by
+  induction Left with
+  | nil => simp [Rat.zero_add]
+  | cons Head Tail Induction => simp [Induction, Rat.add_assoc]
+
+end Lean4BRMS

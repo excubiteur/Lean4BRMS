@@ -1,23 +1,29 @@
-import ReserveResponsibilityShares.Model
+import ReserveResponsibilityShares.Rules
+import Lean4BRMS.Text
 
 namespace ReserveResponsibilityShares
+open Lean4BRMS
 
-/-- An unsigned decimal such as `187.5` or `0.002`, read exactly. -/
-def ParseDecimal (Text : String) : Except String Rat :=
-  let Bad := Except.error s!"bad number '{Text}'"
-  match Text.splitOn "." with
-  | [Whole] => match Whole.toNat? with
-    | some Number => .ok Number
-    | none => Bad
-  | [Whole, Fraction] => match Whole.toNat?, Fraction.toNat? with
-    | some _, some _ =>
-      .ok (((Whole ++ Fraction).toNat?.getD 0 : Rat) / (10 ^ Fraction.length : Nat))
-    | _, _ => Bad
-  | _ => Bad
+/-- One unit of a settlement interval, as read in. -/
+structure Unit where
+  Name : String
+  ScheduledPower : Quantity Power
+  StandingProbabilityOfFailure : Quantity Dimensionless
+  IsSecondary : Bool := false
+
+/-- The inputs of the rules, from a list of units. -/
+def IntervalOf (Units : List Unit) (ReserveCost : Quantity SingaporeMoney := 0) :
+    Appendix7A.Data where
+  GenerationRegisteredFacilities := Units.map (·.Name)
+  SecondaryContingencyUnits := (Units.filter (·.IsSecondary)).map (·.Name)
+  ScheduledPower Name := ((Units.find? (·.Name == Name)).map (·.ScheduledPower)).getD 0
+  StandingProbabilityOfFailure Name :=
+    ((Units.find? (·.Name == Name)).map (·.StandingProbabilityOfFailure)).getD 0
+  ReserveCost := ReserveCost
 
 /-- A header line, then `Name,ScheduledMegawatts,StandingProbabilityOfFailure,
 IsSecondaryContingencyUnit`. -/
-def ParseInterval (Text : String) : Except String MarketInterval := do
+def ParseInterval (Text : String) : Except String Appendix7A.Data := do
   let Lines := ((Text.splitOn "\n").map (·.trimAscii.toString)).filter
     fun Line => !Line.isEmpty && !Line.startsWith "#"
   let Units ← (Lines.drop 1).mapM fun Line => do
@@ -25,15 +31,15 @@ def ParseInterval (Text : String) : Except String MarketInterval := do
     | [Name, Megawatts, Probability, Secondary] =>
       unless Secondary == "yes" || Secondary == "no" do
         throw s!"{Name}: IsSecondaryContingencyUnit must be yes or no"
-      pure ({ Name, Size := SizeFromSchedule ((← ParseDecimal Megawatts) * MW),
+      pure ({ Name, ScheduledPower := (← ParseDecimal Megawatts) * MW,
               StandingProbabilityOfFailure := ⟨← ParseDecimal Probability⟩,
-              IsSecondaryContingencyUnit := Secondary == "yes" } : GRF)
+              IsSecondary := Secondary == "yes" } : Unit)
     | _ => throw s!"expected 4 fields: {Line}"
   let Names := Units.map (·.Name)
   unless Names.eraseDups.length == Names.length do throw "duplicate unit name"
-  return Units
+  return IntervalOf Units
 
-def LoadInterval (Path : System.FilePath) : IO MarketInterval := do
+def LoadInterval (Path : System.FilePath) : IO Appendix7A.Data := do
   IO.ofExcept ((ParseInterval (← IO.FS.readFile Path)).mapError IO.userError)
 
 end ReserveResponsibilityShares

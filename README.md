@@ -1,7 +1,9 @@
 # Lean4BRMS
 
-Business rules as definitions that run and can be proved, in Lean 4. The first
-rule set is `ReserveResponsibilityShares`.
+A framework for business rules as definitions that run and can be proved, in
+Lean 4: units of measure and an AMPL-like rule language, in `Lean4BRMS/`. Two
+rule sets use it: `ReserveResponsibilityShares` (Singapore) and
+`WesternAustraliaStudy` (a study of a Western Australian draft).
 
 ## Preamble
 
@@ -72,7 +74,7 @@ implementation performs as steps.
 
 Lean4BRMS keeps the aim of a BRMS, rules held apart from application code and
 readable as rules, and replaces productions that fire with definitions that can
-be evaluated and proved. It is one worked rule set, not yet a general engine.
+be evaluated and proved. It is a general framework, so far exercised by two small rule sets.
 
 ## The structure of the problem
 
@@ -82,7 +84,7 @@ be evaluated and proved. It is one worked rule set, not yet a general engine.
 | Size, failure probability | indexed data | `param` |
 | PCUs | a comprehension | `set … := {g in …: …}` |
 | Tiers | an ordered set | `ordered`, `ord`, `prev` |
-| PRQ, TRQ, RTQ, IPW | derived quantities | `param … :=` |
+| PRQ, TRQ, RTQ, IPW | derived quantities | `param … :=` (`func` here) |
 | Shares | a sum over a filtered set | `sum {t in TIER: …}` |
 | Preconditions | predicates on data | `check` |
 
@@ -132,36 +134,39 @@ rules Appendix7A where
   -- A.2
   param DispatchPeriod [h] := 0.5 [h];
   param CutOffSize alias CSZ [MWh] := 5 [MWh];
-  param Size alias SZ {g in GRF} [MWh] := DispatchPeriod * ScheduledPower[g];
+  func Size alias SZ {g in GRF} [MWh] := DispatchPeriod * ScheduledPower[g];
 
   -- A.4
   set PrimaryContingencyUnits alias PCU := {g in GRF diff SCU : SZ[g] > CSZ};
   set TierSizes alias TIER ordered := setof {g in PCU} SZ[g];
 
   -- A.5
-  param PrimaryReserveRequirement alias PRQ [MWh] :=
+  func PrimaryReserveRequirement alias PRQ [MWh] :=
     if card(TIER) > 0 then last(TIER) else 0;
-  param TotalReserveRequirement alias TRQ [MWh] := PRQ + sum {g in SCU} SZ[g];
+  func SecondaryReserveRequirement alias SRQ [MWh] := sum {g in GRF : g in SCU} SZ[g];
+  func TotalReserveRequirement alias TRQ [MWh] := PRQ + SRQ;
 
   -- A.6 and A.7
-  param ReserveTierQuantity alias RTQ {t in TIER} [MWh] :=
+  func ReserveTierQuantity alias RTQ {t in TIER} [MWh] :=
     t - (if ord(t, TIER) = 1 then CSZ else prev(t, TIER));
-  param ReserveTierShare alias RTS {t in TIER} := RTQ[t] / (PRQ - CSZ);
-  param IntervalProbabilityWeight alias IPW {t in TIER} :=
+  func ReserveTierShare alias RTS {t in TIER} := RTQ[t] / (PRQ - CSZ);
+  func IntervalProbabilityWeight alias IPW {t in TIER} :=
     sum {g in PCU : SZ[g] >= t} SPF[g];
-  check {t in TIER} : IPW[t] > 0;
+  require {g in GRF} : SZ[g] >= 0;
+  require {g in GRF} : SPF[g] >= 0;
+  require {t in TIER} : IPW[t] > 0;
 
   -- A.8 and A.9
-  param ReserveResponsibilityShare alias RRS {g in GRF} :=
+  func ReserveResponsibilityShare alias RRS {g in GRF} :=
     if g in SCU then SZ[g] / TRQ
     else if g in PCU then
       PRQ / TRQ * SPF[g] * sum {t in TIER : t <= SZ[g]} RTS[t] / IPW[t]
     else 0;
-  check : TRQ > 0;
+  require : TRQ > 0;
   check : sum {g in GRF} RRS[g] = 1;
 
   -- Money
-  param ReserveCharge {g in GRF} [SGD] := RRS[g] * ReserveCost;
+  func ReserveCharge {g in GRF} [SGD] := RRS[g] * ReserveCost;
 ```
 
 A `rules` block expands into ordinary Lean:
@@ -170,20 +175,65 @@ A `rules` block expands into ordinary Lean:
   declarations without `:=`).
 - One definition per derived set or parameter, such as
   `Appendix7A.IntervalProbabilityWeight`, so any of them can be asked for.
-- `Appendix7A.Checks`, the conjunction of every `check` and `within`.
+- `Appendix7A.Requirements`, the conjunction of every `require`: what the data
+  must satisfy.
+- `Appendix7A.Checks`, the conjunction of every `check` and `within`: what the
+  results must satisfy.
 
-Compared with AMPL, it adds `alias` for the rule's abbreviations and `[unit]` on
+Compared with AMPL, it separates `func` from `param`: AMPL uses `param` for both
+data and defined quantities. Here `param` still does both, while `func` must
+have a definition. It also adds `alias` for the rule's abbreviations and `[unit]` on
 declarations and literals. A declaration whose computed unit differs from the
-stated one does not compile. `ord` and `prev` name their set explicitly.
+stated one does not compile. Sums compare units after computing them, so two
+products of the same unit can be added. `ord` and `prev` name their set
+explicitly.
 
-It covers what this rule needs and no more: one index per parameter, `sum`,
-`setof`, `diff` and a filtered set. It has no bounds such as `>= 0`, and index
-sets on inputs are not enforced.
+Also available: `max`, `count`, `first`, `last`, `next`, indexed sets
+(`set Members {N} within GRF`) and `ordered by [reversed] <parameter>`.
 
-`Conformance.lean` compares it exactly with the reference model in `Model.lean`,
-on which the theorems are proved, over generated intervals. That is a test. A
-proof that the two are equal is still to be written, and the command line runs
-the reference model.
+Still missing: two-index parameters, bounds such as `>= 0` on declarations, and
+enforcement of index sets on inputs.
+
+## One statement of the rule
+
+`Rules.lean` is the only statement of the appendix. The theorems are about the
+definitions it generates, and the command line and the questions run on them.
+There is no second implementation to keep in step.
+
+```lean
+theorem SharesSumToOne (D : Appendix7A.Data) (Valid : Appendix7A.Requirements D = true) :
+    Total (D.GenerationRegisteredFacilities.map (Appendix7A.ReserveResponsibilityShare D)) = 1
+
+theorem ChargesRecoverReserveCost (D : Appendix7A.Data) (Valid : Appendix7A.Requirements D = true) :
+    Total (D.GenerationRegisteredFacilities.map (Appendix7A.ReserveCharge D)) = D.ReserveCost
+```
+
+The proof is one exchange of summation: each tier is paid for by the units that
+reach it, in proportion to their weights, so the units together pay exactly the
+tier's share.
+
+## A study from Western Australia
+
+`WesternAustraliaStudy` writes out Appendix 2E, Calculation of Contingency
+Reserve Lower Share, as drafted in the Cost Allocation Review exposure draft
+([CARWG papers, 29 August 2023](https://www.wa.gov.au/system/files/2023-08/carwg_2023_08_29_-_papers.pdf)).
+
+**It is a study. No claim is made about the WEM Rules, current or proposed.**
+
+It reproduces the draft's two-facility worked example exactly. That the shares
+sum to 1 is tested on scenarios and generated intervals, not proved.
+
+Choices made in writing it:
+
+| Point | Reading used here |
+|---|---|
+| 3.2 formula and the worked example | The worked example: the runway starts at the threshold |
+| 6.5(c) denominator | `NetworkMW(nc,nnc) × (nnc+1−i)`, as in section 3 |
+| 7.3(a) sum for the facility component | All facilities of 5.1, so that shares add to 1 |
+| 2.2 conversion of MWh to MW | Factor of 6, as written |
+
+Market participants are not modelled: shares are by facility. Appendices 2A
+and 2D are outside the study.
 
 ## What AMPL needs, and what this repo provides
 
@@ -197,7 +247,7 @@ and a binding rule asks for more than a solver does.
 | Theorems | `check` tests one data set, not the rule | Shares sum to 1; charges recover cost |
 | Explanation | A participant asks why it pays | `Why`, tier by tier |
 | What-if | A participant asks what would change | `WhatIf`, `Difference`, `Invoice` |
-| Stated preconditions | The text can be silent where the maths is not | `WellPosed` |
+| Stated preconditions | The text can be silent where the maths is not | `require` |
 | AMPL-like surface syntax | So that a rules drafter can read it | `rules` blocks |
 
 ## Why host it in Lean 4
@@ -253,14 +303,17 @@ numbers are exact.
 **Formulation matters more than tooling.** Indexing tiers by distinct unit size
 makes the tie problem disappear. No engine or type system finds that for you.
 
+**Proofs cost more than rules.** The appendix takes about 30 lines of rules and
+its two theorems about 260 lines of proof.
+
 **The short rules have a long tail.** They stand on a rule language and a unit
 system that someone has to maintain, and the compiler's error messages are
 written for Lean programmers, not for rules drafters.
 
-**Proof is not yet where the reader is.** The theorems hold for the reference
-model. The rules a reader sees are only tested against it. Until the two are
-proved equal, or the theorems are restated on the rules, the guarantee has a
-gap.
+**One statement, not two.** The first version proved theorems about a
+hand-written model and only tested the rules against it, which recreated the
+problem it set out to solve. Proving them about the rules themselves let the
+model go.
 
 **The central claim is untested.** The rules look readable. No domain expert has
 yet read them, let alone written any. One rule set also does not make a
@@ -283,13 +336,13 @@ A unit's size is half its scheduled megawatts, in MWh. The figures are invented.
 
 ## Units of measure
 
-`Quantity Of` is a `Rat` tagged with exponents of MW, h, SGD and USD.
+`Quantity Of` is a `Rat` tagged with exponents of MW, h, SGD, USD and AUD.
 Multiplication and division compute the unit; addition, subtraction and
 comparison require the same one.
 
 | Expression | Unit |
 |---|---|
-| `SizeFromSchedule (400 * MW)`, ½ h × 400 MW | MW·h |
+| `DispatchPeriod * ScheduledPower[g]`, ½ h × MW | MW·h |
 | `SZ / TRQ`, a share | none |
 | `RRS * ReserveCost`, a charge | SGD |
 | `Charge / SZ` | SGD/(MW·h) |
@@ -310,22 +363,20 @@ charges add up to it exactly, before any rounding to cents.
 ## Naming
 
 Definitions are spelled out in PascalCase. Formulas use the appendix's
-abbreviations, each declared as an alias next to the definition it stands for,
-so a formula reads like the rule:
+abbreviations, each declared with `alias` next to the name it stands for:
 
 ```lean
-let ORS := PrimaryFraction * IPF *
-  SumOfWeightedTierShares (ReserveTiers TierSpan WeightAbove (Unit :: Smaller))
+func ReserveTierShare alias RTS {t in TIER} := RTQ[t] / (PRQ - CSZ);
 ```
 
 | Alias | Full name | Section |
 |---|---|---|
-| `CSZ` | `CutOffSize` | A.2.1.3 |
-| `GRF` | `GenerationRegisteredFacility` | A.2 |
+| `GRF` | `GenerationRegisteredFacilities` | A.2 |
 | `SZ` | `Size` | A.2.1.1 |
-| `IsSCU` | `IsSecondaryContingencyUnit` | A.3 |
-| `IsPCU` | `IsPrimaryContingencyUnit` | A.4.1 |
-| `PCUs` | `PrimaryContingencyUnits` | A.4.2 |
+| `CSZ` | `CutOffSize` | A.2.1.3 |
+| `SCU` | `SecondaryContingencyUnits` | A.3 |
+| `PCU` | `PrimaryContingencyUnits` | A.4.1 |
+| `TIER` | `TierSizes` | A.4.2 |
 | `PRQ` | `PrimaryReserveRequirement` | A.5.1 |
 | `SRQ` | `SecondaryReserveRequirement` | A.5.2 |
 | `TRQ` | `TotalReserveRequirement` | A.5.3 |
@@ -333,11 +384,7 @@ let ORS := PrimaryFraction * IPF *
 | `RTS` | `ReserveTierShare` | A.6.3 |
 | `SPF` | `StandingProbabilityOfFailure` | A.7.2 |
 | `IPW` | `IntervalProbabilityWeight` | A.7.3 |
-| `ORS` | `OrderedReserveShares` | A.9.1 |
 | `RRS` | `ReserveResponsibilityShare` | A.9.2 |
-
-`IPF` (interval probability of failure, A.7.3) appears as a local name, since
-it equals `SPF` of the unit at that position.
 
 ## Interrogate
 
@@ -350,28 +397,24 @@ on a command.
 | Why does this unit pay that? | `Why Interval "CCGT2"` |
 | What if it were scheduled differently? | `WhatIf Interval "CCGT1" (340 * MW)` |
 | How much does each pay? | `Invoice Interval (10000 * SGD)` |
-| What if anything else changed? | `Difference Interval (Modify Interval Name Change)` |
+| What if it were not secondary? | `Difference Interval (WithoutSecondary Interval "EMB1")` |
 | At what schedule does it reach 25 %? | `SmallestScheduleReaching Interval "CCGT3" ⟨1/4⟩` |
 
-A theorem answers a question about every interval:
-
-```lean
-theorem SharesSumToOne (Interval : MarketInterval) (Valid : WellPosed Interval) :
-    Total ((AllShares Interval).map (·.2)) = 1
-```
+A theorem answers a question about every interval; see "One statement of the
+rule" above.
 
 ## Layout
 
 | File | Contents |
 |---|---|
-| `ReserveResponsibilityShares/Units.lean` | Quantities and units |
-| `ReserveResponsibilityShares/Rules.lean` | **Appendix 7A in the rule language** |
-| `ReserveResponsibilityShares/RuleLanguage.lean` | The rule language |
-| `ReserveResponsibilityShares/Conformance.lean` | Rules against the reference model |
-| `ReserveResponsibilityShares/Model.lean` | Reference model and aliases |
+| `Lean4BRMS/Units.lean` | Quantities and units |
+| `Lean4BRMS/Text.lean` | Exact decimals in and out |
+| `Lean4BRMS/RuleLanguage.lean` | The rule language |
+| `ReserveResponsibilityShares/Rules.lean` | **Appendix 7A** |
 | `ReserveResponsibilityShares/Theorems.lean` | Proofs: shares sum to 1, charges recover cost |
 | `ReserveResponsibilityShares/Questions.lean` | Reports, explanations, what-ifs |
 | `ReserveResponsibilityShares/Parse.lean` | CSV reader |
+| `WesternAustraliaStudy/` | The Appendix 2E study and its tests |
 | `Interrogate.lean` | Worked questions and build-time checks |
 | `Main.lean` | Command line |
 
@@ -379,10 +422,10 @@ theorem SharesSumToOne (Interval : MarketInterval) (Valid : WellPosed Interval) 
 
 | Gap | Choice made here |
 |---|---|
-| Largest PCU has SPF = 0: A.9.1 divides by zero | Excluded by `WellPosed` |
+| Largest PCU has SPF = 0: A.9.1 divides by zero | Excluded by `require` |
 | No PCU: PRQ is undefined | PRQ = 0 |
-| Equal sizes: the size index is not unique | Input order |
-| TRQ = 0 | Excluded by `WellPosed` |
+| Equal sizes: the size index is not unique | One tier per distinct size |
+| TRQ = 0 | Excluded by `require` |
 
 ## Not modelled
 
@@ -396,9 +439,8 @@ Check the output against EMC settlement figures before relying on it.
 
 ## Theorems worth proving next
 
-1. `Appendix7A` equals the reference model on every well-posed interval.
-2. Shares are never negative.
-3. Reordering the input does not change any unit's share.
-4. Of two PCUs with the same SPF, the larger never pays less.
-5. Raising a PCU's own size never lowers its share.
-6. The tier lines of `Why` sum to `RRS`.
+1. Shares are never negative.
+2. Reordering the input does not change any unit's share.
+3. Of two PCUs with the same SPF, the larger never pays less.
+4. Raising a PCU's own size never lowers its share.
+5. The tier lines of `Why` sum to `RRS`.
