@@ -226,6 +226,60 @@ private def ExpandSet (Source : TSyntax `ruleSet) (IsOrdered : Bool) : MacroM Te
     if IsOrdered then `(Ordered $Values) else `(List.eraseDups $Values)
   | _ => Macro.throwErrorAt Source "unsupported set"
 
+/-! Units cannot tell index positions apart when the unit ignores an index
+(`Ordered[k, s]` is in `uom[s]` for every `k`), so index sets are checked
+separately. A subset or derived set counts as the set it was taken from. -/
+private structure Sets where
+  /-- Set name or alias to the set its members come from. -/
+  Root : NameMap Name := {}
+  /-- Parameter or unit family to the sets of its indices. -/
+  Signature : NameMap (Array Name) := {}
+
+private def Sets.Of (Known : Sets) (Set : Syntax) : Name :=
+  (Known.Root.find? Set.getId).getD Set.getId
+
+/-- The set an index expression belongs to, where that can be told. -/
+private partial def SetOfIndex (Known : Sets) (Scope : NameMap Name) (Index : TSyntax `ruleExpr) :
+    Option Name :=
+  match Index with
+  | `(ruleExpr| $Name:ident) => Scope.find? Name.getId
+  | `(ruleExpr| ($Inner)) => SetOfIndex Known Scope Inner
+  | `(ruleExpr| first($S:ident)) => some (Known.Of S)
+  | `(ruleExpr| last($S:ident)) => some (Known.Of S)
+  | `(ruleExpr| next($_:ident, $S:ident)) => some (Known.Of S)
+  | `(ruleExpr| prev($_:ident, $S:ident)) => some (Known.Of S)
+  | _ => none
+
+/-- Every `name[index, ...]`, with the variables bound around it. -/
+private partial def CheckIndices (Known : Sets) (Scope : NameMap Name) (Source : Syntax) :
+    MacroM Unit := do
+  let Args := Source.getArgs
+  -- collect binders `i in S` among the direct children, including optional groups
+  let Flat := Args.foldl (init := #[]) fun All A =>
+    if A.isOfKind nullKind then All ++ A.getArgs else All.push A
+  let mut Inner := Scope
+  for h : Position in [0:Flat.size] do
+    if Flat[Position].isAtom && Flat[Position].getAtomVal == "in" && 0 < Position then
+      let Variable := Flat[Position - 1]!
+      let Domain := Flat[Position + 1]!
+      if Variable.isIdent then
+        -- a domain is a set name, or a `ruleDomain` node that starts with one
+        let SetName := if Domain.isIdent then Domain else Domain[0]
+        if SetName.isIdent then
+          Inner := Inner.insert Variable.getId (Known.Of SetName)
+  if 3 ≤ Args.size && Args[0]!.isIdent && Args[1]!.isAtom && Args[1]!.getAtomVal == "[" then
+    if let some Expected := Known.Signature.find? Args[0]!.getId then
+      -- `f[i]` has the index at 2; `f[i, j]` has them at 2 and 4
+      let Indices := if Args.size == 6 then #[Args[2]!, Args[4]!] else #[Args[2]!]
+      for Index in Indices, Set in Expected do
+        let Found := if Index.isIdent then Inner.find? Index.getId
+          else SetOfIndex Known Inner ⟨Index⟩
+        if let some Found := Found then
+          unless Found == Set do
+            Macro.throwErrorAt Index
+              s!"{Args[0]!.getId} is indexed by {Set} here, but this index is from {Found}"
+  for A in Args do CheckIndices Known Inner A
+
 /-- One local binding, to be wrapped around whatever follows it. -/
 private structure Binding where
   Name : Ident
@@ -245,6 +299,7 @@ macro_rules
     let mut Definitions : Array (TSyntax `command) := #[]
     let mut Checks : Term ← `(true)
     let mut Requirements : Term ← `(true)
+    let mut Known : Sets := {}
     for Source in Statements do
       let Statement : TSyntax `ruleStatement ← match Source with
         | `(ruleStatement| func $N:ident $[alias $A:ident]? $[[$U]]? := $E ;) =>
@@ -254,6 +309,40 @@ macro_rules
         | `(ruleStatement| func $N:ident $[alias $_:ident]? $[{$_:ident}]? $[[$_]]? ;) =>
           Macro.throwErrorAt N s!"func {N.getId} has no definition; declare an input with param"
         | _ => pure Source
+      CheckIndices Known {} Statement
+      match Statement with
+      | `(ruleStatement| unit $F:ident {$S:ident} ;) =>
+        Known := { Known with Signature := Known.Signature.insert F.getId #[Known.Of S] }
+      | `(ruleStatement| param $N:ident {$_:ident in $S:ident $[, $_:ident in $T:ident]?} $[[$_]]? ;) =>
+        let Sets := #[Known.Of S] ++ (T.map fun T => #[Known.Of T]).getD #[]
+        Known := { Known with Signature := Known.Signature.insert N.getId Sets }
+      | `(ruleStatement| func $N:ident {$_:ident in $S:ident, $_:ident in $T:ident} $[[$_]]? := $_ ;) =>
+        Known := { Known with Signature := Known.Signature.insert N.getId #[Known.Of S, Known.Of T] }
+      | `(ruleStatement| param $N:ident $[alias $A:ident]? {$_:ident in $S:ident} $[[$_]]? := $_ ;) =>
+        let Names := #[N.getId] ++ (A.map fun A => #[A.getId]).getD #[]
+        for Name in Names do
+          Known := { Known with Signature := Known.Signature.insert Name #[Known.Of S] }
+      | `(ruleStatement| param $N:ident $[alias $A:ident]? {$S:ident} $[[$_]]? ;) =>
+        let Names := #[N.getId] ++ (A.map fun A => #[A.getId]).getD #[]
+        for Name in Names do
+          Known := { Known with Signature := Known.Signature.insert Name #[Known.Of S] }
+      | `(ruleStatement| set $N:ident $[alias $A:ident]? within $P:ident ;) =>
+        Known := { Known with Root := Known.Root.insert N.getId (Known.Of P) }
+        if let some A := A then
+          Known := { Known with Root := Known.Root.insert A.getId (Known.Of P) }
+      | `(ruleStatement| set $N:ident $[alias $A:ident]? {$_:ident} within $P:ident ;) =>
+        Known := { Known with Root := Known.Root.insert N.getId (Known.Of P) }
+        if let some A := A then
+          Known := { Known with Root := Known.Root.insert A.getId (Known.Of P) }
+      | `(ruleStatement| set $N:ident $[alias $A:ident]? $[ordered%$_]? := {$_:ident in $B:ident $[diff $_:ident]? : $_} $[$_:ruleOrder]? ;) =>
+        Known := { Known with Root := Known.Root.insert N.getId (Known.Of B) }
+        if let some A := A then
+          Known := { Known with Root := Known.Root.insert A.getId (Known.Of B) }
+      | `(ruleStatement| set $N:ident alias $A:ident $[ordered%$_]? := $_:ruleSet $[$_:ruleOrder]? ;) =>
+        Known := { Known with Root := Known.Root.insert A.getId N.getId }
+      | `(ruleStatement| set $N:ident alias $A:ident ;) =>
+        Known := { Known with Root := Known.Root.insert A.getId N.getId }
+      | _ => pure ()
       -- (name, alias, value if derived, type if input)
       let mut Declared : Option (Ident × Option Ident × Option Term × Option Term) := none
       match Statement with
