@@ -3,7 +3,14 @@
 A framework for business rules as definitions that run and can be proved, in
 Lean 4: units of measure and an AMPL-like rule language, in `Lean4BRMS/`. Two
 rule sets use it: `ReserveResponsibilityShares` (Singapore) and
-`WesternAustraliaStudy` (a study of a Western Australian draft).
+`WesternAustraliaStudy` (a study of a Western Australian draft). A companion
+study, `SalesStudy`, takes the units somewhere new: they depend on the data, so
+that every product has its own unit and every country its own currency.
+
+In plain terms, units as dependent types are units created at run time. A new
+product in the data brings its own unit with it, and the rules need no change.
+Yet the compiler has already checked that they never mix it with the unit of
+another product.
 
 ## Preamble
 
@@ -74,7 +81,7 @@ implementation performs as steps.
 
 Lean4BRMS keeps the aim of a BRMS, rules held apart from application code and
 readable as rules, and replaces productions that fire with definitions that can
-be evaluated and proved. It is a general framework, so far exercised by two small rule sets.
+be evaluated and proved. It is a general framework, so far exercised by three small rule sets.
 
 ## The structure of the problem
 
@@ -191,7 +198,7 @@ explicitly.
 Also available: `max`, `count`, `first`, `last`, `next`, indexed sets
 (`set Members {N} within GRF`) and `ordered by [reversed] <parameter>`.
 
-Still missing: two-index parameters, bounds such as `>= 0` on declarations, and
+Still missing: two-index sets, bounds such as `>= 0` on declarations, and
 enforcement of index sets on inputs.
 
 ## One statement of the rule
@@ -234,6 +241,53 @@ Choices made in writing it:
 
 Market participants are not modelled: shares are by facility. Appendices 2A
 and 2D are outside the study.
+
+## A companion study: units that depend on the data
+
+A shop sells many products in several countries. Each product is counted in its
+own unit, and each country has its own price list in its own currency. The unit
+of a price is then not known when the rule is written: it depends on which
+product and which country. `SalesStudy/Rules.lean` states this directly:
+
+```lean
+  unit cur {COUNTRY};
+  unit uom {SKU};
+
+  param ListPrice {k in COUNTRY, s in SKU} [cur[k] / uom[s]];
+  param Ordered {k in COUNTRY, s in SKU} [uom[s]];
+  param ExchangeRate {k in COUNTRY} [SGD / cur[k]];
+
+  func LineValue {k in COUNTRY, s in SKU} [cur[k]] := ListPrice[k, s] * Ordered[k, s];
+  func InvoiceTotal {k in COUNTRY} [cur[k]] := sum {s in SKU} LineValue[k, s];
+  func Revenue [SGD] := sum {k in COUNTRY} ExchangeRate[k] * InvoiceTotal[k];
+```
+
+This is where dependent types earn their place. The type of `ListPrice k s`
+mentions `k` and `s`, so these do not compile:
+
+- multiplying one product's price by another product's quantity, even if both
+  products happen to be sold by the piece;
+- adding two countries' invoices without an exchange rate;
+- declaring revenue in SGD and leaving the rate out.
+
+The products and countries are still ordinary data, loaded at run time. A new
+product needs no new declaration. `RevenueIsSumOfConvertedLines` proves that,
+before rounding, converting invoice totals and converting line by line give the
+same revenue, for every catalogue and price list.
+
+The same structure appears wherever a unit belongs to a row of data: commodity
+contracts quoted per barrel or per tonne, ingredients in a recipe, securities
+priced in their listing currency.
+
+**How it works.** `uom[s]` is an opaque `Dimension`. Lean cannot evaluate
+`(cur[k] / uom[s]) * uom[s]` to `cur[k]`, so `canon%` (in
+`MemberUnits.lean`) cancels the factors symbolically while elaborating, and
+renames the quantity's unit. That step is trusted: the kernel does not check the
+cancellation. Fixed units are handled as before.
+
+**Open ends.** Quantities with a per-member unit print no unit symbol. A
+two-index declaration takes no `alias`. Rounding and price dates are not
+modelled.
 
 ## What AMPL needs, and what this repo provides
 
@@ -349,7 +403,8 @@ comparison require the same one.
 | `Cost + 7500 * USD` | does not type check |
 
 SGD and USD are separate dimensions. Converting needs a rate of unit SGD/USD.
-A bare number scales a quantity; `0` has every unit.
+A bare number scales a quantity; `0` has every unit. A unit can also belong to a
+member of a set, as in `uom[s]`; see the companion study.
 
 `MW`, `MWh`, `SGD` and `USD` alias `Megawatt`, `MegawattHour`,
 `SingaporeDollar` and `UnitedStatesDollar`.
@@ -408,6 +463,7 @@ rule" above.
 | File | Contents |
 |---|---|
 | `Lean4BRMS/Units.lean` | Quantities and units |
+| `Lean4BRMS/MemberUnits.lean` | Cancelling units that depend on the data |
 | `Lean4BRMS/Text.lean` | Exact decimals in and out |
 | `Lean4BRMS/RuleLanguage.lean` | The rule language |
 | `ReserveResponsibilityShares/Rules.lean` | **Appendix 7A** |
@@ -415,6 +471,7 @@ rule" above.
 | `ReserveResponsibilityShares/Questions.lean` | Reports, explanations, what-ifs |
 | `ReserveResponsibilityShares/Parse.lean` | CSV reader |
 | `WesternAustraliaStudy/` | The Appendix 2E study and its tests |
+| `SalesStudy/` | Companion study: sales across countries, with a theorem |
 | `Interrogate.lean` | Worked questions and build-time checks |
 | `Main.lean` | Command line |
 

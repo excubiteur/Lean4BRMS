@@ -1,5 +1,5 @@
 name = "Lean4BRMS"
-defaultTargets = ["Lean4BRMS", "ReserveResponsibilityShares", "WesternAustraliaStudy", "Interrogate", "CalculateShares"]
+defaultTargets = ["Lean4BRMS", "ReserveResponsibilityShares", "WesternAustraliaStudy", "Interrogate", "CalculateShares", "SalesStudy"]
 
 [[lean_lib]]
 name = "Lean4BRMS"
@@ -16,3 +16,6 @@ root = "Main"
 
 [[lean_lib]]
 name = "WesternAustraliaStudy"
+
+[[lean_lib]]
+name = "SalesStudy"

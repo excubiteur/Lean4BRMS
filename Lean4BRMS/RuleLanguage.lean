@@ -1,5 +1,5 @@
 import Lean
-import Lean4BRMS.Units
+import Lean4BRMS.MemberUnits
 
 /-! An AMPL-like rule language. A `rules` block expands into a `Data` structure
 for its inputs, one Lean definition for each derived set or parameter, and
@@ -10,8 +10,10 @@ open Lean
 /-- The type of the members of a set. -/
 abbrev Element {A : Type} (_ : List A) : Type := A
 
-/-- A function indexed by a set. The set fixes the argument's type. -/
-def Over {A B : Type} (_ : List A) (Value : A → B) : A → B := Value
+/-- A function indexed by a set. The set fixes the argument's type; the
+result's type may depend on the member, as its unit can. -/
+def Over {A : Type} {B : A → Type} (_ : List A) (Value : (Member : A) → B Member) :
+    (Member : A) → B Member := Value
 
 def Predecessor {A : Type} [BEq A] [Inhabited A] (Member : A) (Set : List A) : A :=
   (Set[Set.idxOf Member - 1]?).getD default
@@ -51,6 +53,9 @@ syntax &"MWh" : ruleUnit
 syntax &"SGD" : ruleUnit
 syntax &"USD" : ruleUnit
 syntax &"AUD" : ruleUnit
+syntax ident noWs "[" ident "]" : ruleUnit
+syntax:70 ruleUnit:70 " / " ruleUnit:71 : ruleUnit
+syntax:70 ruleUnit:70 " * " ruleUnit:71 : ruleUnit
 
 declare_syntax_cat ruleExpr (behavior := symbol)
 
@@ -63,6 +68,7 @@ syntax num " [" ruleUnit "]" : ruleExpr
 syntax scientific " [" ruleUnit "]" : ruleExpr
 syntax ident : ruleExpr
 syntax:max ident noWs "[" ruleExpr "]" : ruleExpr
+syntax:max ident noWs "[" ruleExpr ", " ruleExpr "]" : ruleExpr
 syntax "(" ruleExpr ")" : ruleExpr
 syntax:70 ruleExpr:70 " * " ruleExpr:71 : ruleExpr
 syntax:70 ruleExpr:70 " / " ruleExpr:71 : ruleExpr
@@ -93,6 +99,10 @@ declare_syntax_cat ruleOrder (behavior := symbol)
 syntax &"ordered" &"by" (&"reversed")? ident : ruleOrder
 
 declare_syntax_cat ruleStatement (behavior := symbol)
+syntax &"unit" ident " {" ident "}" ";" : ruleStatement
+syntax &"param" ident " {" ident " in " ident (", " ident " in " ident)? "}" (" [" ruleUnit "]")? ";" : ruleStatement
+syntax &"func" ident " {" ident " in " ident ", " ident " in " ident "}" (" [" ruleUnit "]")?
+  " := " ruleExpr ";" : ruleStatement
 syntax &"set" ident (&"alias" ident)? ";" : ruleStatement
 syntax &"set" ident (&"alias" ident)? &"within" ident ";" : ruleStatement
 syntax &"set" ident (&"alias" ident)? " {" ident "}" &"within" ident ";" : ruleStatement
@@ -109,9 +119,13 @@ syntax &"func" ident (&"alias" ident)? " {" ident " in " ident "}" (" [" ruleUni
 syntax &"func" ident (&"alias" ident)? (" {" ident "}")? (" [" ruleUnit "]")? ";" : ruleStatement
 syntax &"check" (" {" ident " in " ident "}")? " : " ruleExpr ";" : ruleStatement
 
-private def DimensionOf : Option (TSyntax `ruleUnit) → MacroM Term
-  | none => `(Dimensionless)
-  | some Unit => match Unit.raw[0].getAtomVal with
+private partial def UnitDimension (Unit : TSyntax `ruleUnit) : MacroM Term := do
+  match Unit with
+  | `(ruleUnit| $L / $R) => `(Dimension.Divide $(← UnitDimension L) $(← UnitDimension R))
+  | `(ruleUnit| $L * $R) => `(Dimension.Multiply $(← UnitDimension L) $(← UnitDimension R))
+  | `(ruleUnit| $Family:ident[$Key:ident]) =>
+    `(Dimension.Member $(quote Family.getId.toString) $Key)
+  | _ => match Unit.raw[0].getAtomVal with
     | "MW" => `(Power)
     | "h" => `(Time)
     | "MWh" => `(Energy)
@@ -119,6 +133,10 @@ private def DimensionOf : Option (TSyntax `ruleUnit) → MacroM Term
     | "USD" => `(UnitedStatesMoney)
     | "AUD" => `(AustralianMoney)
     | _ => Macro.throwErrorAt Unit "unknown unit"
+
+private def DimensionOf : Option (TSyntax `ruleUnit) → MacroM Term
+  | none => `(Dimensionless)
+  | some Unit => do `(canonUnit% $(← UnitDimension Unit))
 
 private def UnitValue (Unit : TSyntax `ruleUnit) : MacroM Term :=
   match Unit.raw[0].getAtomVal with
@@ -128,7 +146,7 @@ private def UnitValue (Unit : TSyntax `ruleUnit) : MacroM Term :=
     | "SGD" => `(SingaporeDollar)
     | "USD" => `(UnitedStatesDollar)
     | "AUD" => `(AustralianDollar)
-    | _ => Macro.throwErrorAt Unit "unknown unit"
+    | _ => Macro.throwErrorAt Unit "a literal needs a single fixed unit"
 
 mutual
 partial def Expand (Source : TSyntax `ruleExpr) : MacroM Term := do
@@ -138,9 +156,10 @@ partial def Expand (Source : TSyntax `ruleExpr) : MacroM Term := do
   | `(ruleExpr| $Number:scientific [$Unit]) => `(($Number : Rat) * $(← UnitValue Unit))
   | `(ruleExpr| $Name:ident) => `($Name)
   | `(ruleExpr| $Name:ident[$Index]) => `($Name $(← Expand Index))
+  | `(ruleExpr| $Name:ident[$First, $Second]) => `($Name $(← Expand First) $(← Expand Second))
   | `(ruleExpr| ($Inner)) => `(($(← Expand Inner)))
-  | `(ruleExpr| $L * $R) => `($(← Expand L) * $(← Expand R))
-  | `(ruleExpr| $L / $R) => `($(← Expand L) / $(← Expand R))
+  | `(ruleExpr| $L * $R) => `(canon% ($(← Expand L) * $(← Expand R)))
+  | `(ruleExpr| $L / $R) => `(canon% ($(← Expand L) / $(← Expand R)))
   | `(ruleExpr| $L + $R) => `(Plus $(← Expand L) $(← Expand R) (by rfl))
   | `(ruleExpr| $L - $R) => `(Minus $(← Expand L) $(← Expand R) (by rfl))
   | `(ruleExpr| $L = $R) => `($(← Expand L) = $(← Expand R))
@@ -191,7 +210,7 @@ partial def ExpandRange (I : Ident) (Set : TSyntax `ruleDomain)
     MacroM (Term × Term) := do
   let Domain ← ExpandDomain Set
   let Members ← ExpandMembers I Set Condition
-  let Value ← `(fun ($I : Element $Domain) => $(← Expand Body))
+  let Value ← `(fun ($I : Element $Domain) => canon% $(← Expand Body))
   return (Members, Value)
 end
 
@@ -238,6 +257,17 @@ macro_rules
       -- (name, alias, value if derived, type if input)
       let mut Declared : Option (Ident × Option Ident × Option Term × Option Term) := none
       match Statement with
+      | `(ruleStatement| unit $_:ident {$_:ident} ;) => pure ()
+      | `(ruleStatement| param $N:ident {$I:ident in $_:ident $[, $J:ident in $_:ident]?} $[[$U]]? ;) =>
+        let Of ← DimensionOf U
+        let Type_ ← match J with
+          | none => `(($I : String) → Quantity $Of)
+          | some J => `(($I : String) → ($J : String) → Quantity $Of)
+        Declared := some (N, none, none, some Type_)
+      | `(ruleStatement| func $N:ident {$I:ident in $S:ident, $J:ident in $T:ident} $[[$U]]? := $E ;) =>
+        let Of ← DimensionOf U
+        let Value ← `(Over $S (fun $I => Over $T (fun $J => InUnit $Of $(← Expand E) (by first | rfl | decide))))
+        Declared := some (N, none, some Value, none)
       | `(ruleStatement| set $N:ident $[alias $A:ident]? ;) =>
         Declared := some (N, A, none, some (← `(List String)))
       | `(ruleStatement| set $N:ident $[alias $A:ident]? within $Parent:ident ;) =>
@@ -272,9 +302,9 @@ macro_rules
           | some _ => `(String → Quantity $Of)
         Declared := some (N, A, none, some Type_)
       | `(ruleStatement| param $N:ident $[alias $A:ident]? $[[$U]]? := $E ;) =>
-        Declared := some (N, A, some (← `(InUnit $(← DimensionOf U) $(← Expand E) (by decide))), none)
+        Declared := some (N, A, some (← `(InUnit $(← DimensionOf U) $(← Expand E) (by first | rfl | decide))), none)
       | `(ruleStatement| param $N:ident $[alias $A:ident]? {$I:ident in $S:ident} $[[$U]]? := $E ;) =>
-        let Value ← `(Over $S (fun $I => InUnit $(← DimensionOf U) $(← Expand E) (by decide)))
+        let Value ← `(Over $S (fun $I => InUnit $(← DimensionOf U) $(← Expand E) (by first | rfl | decide)))
         Declared := some (N, A, some Value, none)
       | `(ruleStatement| check $[{$I:ident in $S:ident}]? : $E ;) =>
         let Test ← match I, S with

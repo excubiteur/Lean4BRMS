@@ -10,7 +10,12 @@ structure Dimension where
   AustralianDollarExponent : Int := 0
   deriving DecidableEq, Repr
 
+instance : Inhabited Dimension := ⟨{}⟩
+
 namespace Dimension
+/-- The unit of one member of a set, such as one product. Opaque: all that is
+known about it is that it equals itself. -/
+opaque Member (Family Key : String) : Dimension
 @[reducible] def Multiply (Left Right : Dimension) : Dimension :=
   ⟨Left.MegawattExponent + Right.MegawattExponent, Left.HourExponent + Right.HourExponent,
    Left.SingaporeDollarExponent + Right.SingaporeDollarExponent,
@@ -81,6 +86,10 @@ instance : OfNat (Quantity Dimensionless) 1 := ⟨⟨1⟩⟩
 @[simp] theorem ValueOfOne : (1 : Quantity Dimensionless).Value = 1 := rfl
 theorem LessIff (L R : Quantity Of) : L < R ↔ L.Value < R.Value := Iff.rfl
 theorem LessOrEqualIff (L R : Quantity Of) : L ≤ R ↔ L.Value ≤ R.Value := Iff.rfl
+/-- Rename a quantity's unit. Only `canon%` uses this, after checking that both
+names have the same factors. -/
+def Recast {Of : Dimension} (To : Dimension) (Amount : Quantity Of) : Quantity To := ⟨Amount.Value⟩
+
 end Quantity
 
 def Megawatt : Quantity Power := ⟨1⟩
