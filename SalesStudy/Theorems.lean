@@ -5,16 +5,16 @@ line, before any rounding. -/
 namespace SalesStudy
 open Lean4BRMS Lean4BRMS.Quantity
 
-private def Sum (List : List String) (Term : String → Rat) : Rat :=
+private def Sum {A : Type} (List : List A) (Term : A → Rat) : Rat :=
   List.foldr (fun Head Rest => Term Head + Rest) 0
 
-private theorem SumOfTotal {Of : Dimension} (L : List String) (F : String → Quantity Of) :
+private theorem SumOfTotal {A : Type} {Of : Dimension} (L : List A) (F : A → Quantity Of) :
     (Total (L.map F)).Value = Sum L fun X => (F X).Value := by
   induction L with
   | nil => rfl
   | cons H T Step => simp [Sum, Step]
 
-private theorem SumScale (L : List String) (C : Rat) (F : String → Rat) :
+private theorem SumScale {A : Type} (L : List A) (C : Rat) (F : A → Rat) :
     C * Sum L F = Sum L fun X => C * F X := by
   induction L with
   | nil => simp [Sum, Rat.mul_zero]

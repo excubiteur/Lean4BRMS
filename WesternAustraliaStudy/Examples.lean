@@ -10,12 +10,13 @@ namespace WesternAustraliaExample
 factor of 6. `Unmetered` is the aggregate of loads without SCADA metering. -/
 def Input (Loads : List (String × Rat)) (Contingencies : List (String × Rat × List String))
     (Unmetered : List String := ["Unmetered"]) : Appendix2EStudy.Data where
-  Facilities := Loads.map (·.1)
-  UnmeteredLoads := Unmetered
-  NetworkContingencies := Contingencies.map (·.1)
-  CauserFacilities Name := ((Contingencies.find? (·.1 == Name)).map (·.2.2)).getD []
-  MeteredConsumption Name := ⟨((Loads.find? (·.1 == Name)).map (·.2)).getD 0 / 6⟩
-  NetworkRisk Name := ⟨((Contingencies.find? (·.1 == Name)).map (·.2.1)).getD 0⟩
+  Facilities := Loads.map (⟨·.1⟩)
+  UnmeteredLoads := Unmetered.map (⟨·⟩)
+  NetworkContingencies := Contingencies.map (⟨·.1⟩)
+  CauserFacilities Line :=
+    (((Contingencies.find? (·.1 == Line.Name)).map (·.2.2)).getD []).map (⟨·⟩)
+  MeteredConsumption Load := ⟨((Loads.find? (·.1 == Load.Name)).map (·.2)).getD 0 / 6⟩
+  NetworkRisk Line := ⟨((Contingencies.find? (·.1 == Line.Name)).map (·.2.1)).getD 0⟩
   ReserveCost := (10000 : Rat) * AUD
 
 def Show (Data : Appendix2EStudy.Data) : String :=
@@ -45,11 +46,11 @@ def Valid (Data : Appendix2EStudy.Data) : Bool :=
 
 -- The worked example, exactly: runway 40 % and 12 %, the remaining 48 % by
 -- consumption capped at 120 MW.
-#guard Appendix2EStudy.FacilityRunwayShare Worked "A" = ⟨2/5⟩
-#guard Appendix2EStudy.FacilityRunwayShare Worked "B" = ⟨3/25⟩
-#guard Appendix2EStudy.Share Worked "A" = ⟨2/5 + 12/25 * (120/2040)⟩
-#guard Appendix2EStudy.Share Worked "B" = ⟨3/25 + 12/25 * (120/2040)⟩
-#guard Appendix2EStudy.Share Worked "Unmetered" = ⟨12/25 * (1800/2040)⟩
+#guard Appendix2EStudy.FacilityRunwayShare Worked ⟨"A"⟩ = ⟨2/5⟩
+#guard Appendix2EStudy.FacilityRunwayShare Worked ⟨"B"⟩ = ⟨3/25⟩
+#guard Appendix2EStudy.Share Worked ⟨"A"⟩ = ⟨2/5 + 12/25 * (120/2040)⟩
+#guard Appendix2EStudy.Share Worked ⟨"B"⟩ = ⟨3/25 + 12/25 * (120/2040)⟩
+#guard Appendix2EStudy.Share Worked ⟨"Unmetered"⟩ = ⟨12/25 * (1800/2040)⟩
 
 /-- Deterministic pseudo-random intervals with two network contingencies. -/
 def Generated (Seed : Nat) : Appendix2EStudy.Data :=

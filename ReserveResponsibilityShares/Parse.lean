@@ -11,14 +11,16 @@ structure Unit where
   StandingProbabilityOfFailure : Quantity Dimensionless
   IsSecondary : Bool := false
 
+abbrev UnitId := Appendix7A.GenerationRegisteredFacilities
+
 /-- The inputs of the rules, from a list of units. -/
 def IntervalOf (Units : List Unit) (ReserveCost : Quantity SingaporeMoney := 0) :
     Appendix7A.Data where
-  GenerationRegisteredFacilities := Units.map (·.Name)
-  SecondaryContingencyUnits := (Units.filter (·.IsSecondary)).map (·.Name)
-  ScheduledPower Name := ((Units.find? (·.Name == Name)).map (·.ScheduledPower)).getD 0
-  StandingProbabilityOfFailure Name :=
-    ((Units.find? (·.Name == Name)).map (·.StandingProbabilityOfFailure)).getD 0
+  GenerationRegisteredFacilities := Units.map (⟨·.Name⟩)
+  SecondaryContingencyUnits := (Units.filter (·.IsSecondary)).map (⟨·.Name⟩)
+  ScheduledPower Id := ((Units.find? (·.Name == Id.Name)).map (·.ScheduledPower)).getD 0
+  StandingProbabilityOfFailure Id :=
+    ((Units.find? (·.Name == Id.Name)).map (·.StandingProbabilityOfFailure)).getD 0
   ReserveCost := ReserveCost
 
 /-- A header line, then `Name,ScheduledMegawatts,StandingProbabilityOfFailure,

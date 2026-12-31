@@ -1,4 +1,4 @@
-import ReserveResponsibilityShares.Rules
+import ReserveResponsibilityShares.Parse
 
 /-! Theorems about the rules in `Rules.lean` themselves. -/
 namespace ReserveResponsibilityShares
@@ -125,8 +125,8 @@ variable (D : Appendix7A.Data)
 
 /-- A runway: tier weights paid for in proportion by those large enough to need
 them recover exactly the sum of the tier shares. -/
-theorem Runway (Units : List String) (Tiers : List (Quantity Energy))
-    (Size Probability : String → Rat) (TierShare TierWeight : Quantity Energy → Rat)
+theorem Runway {Id : Type} (Units : List Id) (Tiers : List (Quantity Energy))
+    (Size Probability : Id → Rat) (TierShare TierWeight : Quantity Energy → Rat)
     (IsWeight : ∀ T ∈ Tiers,
       TierWeight T = Sum Units fun G => if T.Value ≤ Size G then Probability G else 0)
     (Positive : ∀ T ∈ Tiers, TierWeight T ≠ 0)
@@ -228,7 +228,7 @@ theorem SharesSumToOne (Valid : Appendix7A.Requirements D = true) :
     refine SumCongr _ _ _ fun G _ => ?_
     split <;> grind
   -- primary units: restrict the sum to them
-  have Restrict : ∀ F : String → Rat,
+  have Restrict : ∀ F : UnitId → Rat,
       Sum GRF (fun G => if (!SCU.contains G && decide (CSZ < SZ G)) then F G else 0)
         = Sum PCU F := by
     intro F

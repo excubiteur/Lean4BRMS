@@ -10,6 +10,8 @@ structure Dimension where
   AustralianDollarExponent : Int := 0
   deriving DecidableEq, Repr
 
+attribute [ext] Dimension
+
 instance : Inhabited Dimension := ⟨{}⟩
 
 namespace Dimension
@@ -86,9 +88,10 @@ instance : OfNat (Quantity Dimensionless) 1 := ⟨⟨1⟩⟩
 @[simp] theorem ValueOfOne : (1 : Quantity Dimensionless).Value = 1 := rfl
 theorem LessIff (L R : Quantity Of) : L < R ↔ L.Value < R.Value := Iff.rfl
 theorem LessOrEqualIff (L R : Quantity Of) : L ≤ R ↔ L.Value ≤ R.Value := Iff.rfl
-/-- Rename a quantity's unit. Only `canon%` uses this, after checking that both
-names have the same factors. -/
-def Recast {Of : Dimension} (To : Dimension) (Amount : Quantity Of) : Quantity To := ⟨Amount.Value⟩
+/-- Write a quantity's unit another way. It needs a proof that the two are the
+same unit, which the kernel checks. -/
+def Recast {Of : Dimension} (To : Dimension) (Amount : Quantity Of) (_Same : Of = To) :
+    Quantity To := ⟨Amount.Value⟩
 
 end Quantity
 

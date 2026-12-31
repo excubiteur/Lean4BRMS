@@ -14,11 +14,11 @@ def main (Arguments : List String) : IO UInt32 := do
   let Number (Text : String) := IO.ofExcept ((ParseDecimal Text).mapError IO.userError)
   match Query with
   | [] => IO.println (Report Interval)
-  | ["Why", Name] => IO.println (Why Interval Name)
+  | ["Why", Name] => IO.println (Why Interval ⟨Name⟩)
   | ["WhatIf", Name, Megawatts] =>
-    unless Interval.GenerationRegisteredFacilities.contains Name do
+    unless Interval.GenerationRegisteredFacilities.contains ⟨Name⟩ do
       IO.eprintln s!"no unit '{Name}'"; return 1
-    IO.println (WhatIf Interval Name ((← Number Megawatts) * MW))
+    IO.println (WhatIf Interval ⟨Name⟩ ((← Number Megawatts) * MW))
   | ["Invoice", Dollars] => IO.println (Invoice Interval ((← Number Dollars) * SGD))
   | _ => IO.eprintln Usage; return 2
   return 0

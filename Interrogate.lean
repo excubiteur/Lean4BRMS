@@ -16,15 +16,15 @@ def Example : Appendix7A.Data :=
     (10000 * SGD)
 
 #eval IO.println (Report Example)
-#eval IO.println (Why Example "CCGT2")
+#eval IO.println (Why Example ⟨"CCGT2"⟩)
 -- What if CCGT1 were scheduled at 340 MW?
-#eval IO.println (WhatIf Example "CCGT1" (340 * MW))
+#eval IO.println (WhatIf Example ⟨"CCGT1"⟩ (340 * MW))
 -- What if EMB1 were not secondary?
-#eval IO.println (Difference Example (WithoutSecondary Example "EMB1"))
+#eval IO.println (Difference Example (WithoutSecondary Example ⟨"EMB1"⟩))
 -- What if CCGT1 were not scheduled at all?
-#eval IO.println (WhatIf Example "CCGT1" (0 * MW))
+#eval IO.println (WhatIf Example ⟨"CCGT1"⟩ (0 * MW))
 -- At what schedule does CCGT3 start paying 25 %?
-#eval SmallestScheduleReaching Example "CCGT3" ⟨1/4⟩
+#eval SmallestScheduleReaching Example ⟨"CCGT3"⟩ ⟨1/4⟩
 #eval IO.println (Invoice Example (10000 * SGD))
 
 -- Every definition in `Rules.lean` can be asked for by name.
@@ -48,8 +48,8 @@ example : Total (Example.GenerationRegisteredFacilities.map
   SharesSumToOne _ ExampleValid
 
 #guard Appendix7A.Checks Example
-#guard Appendix7A.ReserveResponsibilityShare Example "SOLAR" = 0
-#guard Appendix7A.ReserveResponsibilityShare Example "EMB1" = ⟨1/11⟩
+#guard Appendix7A.ReserveResponsibilityShare Example ⟨"SOLAR"⟩ = 0
+#guard Appendix7A.ReserveResponsibilityShare Example ⟨"EMB1"⟩ = ⟨1/11⟩
 
 #print axioms ReserveResponsibilityShares.SharesSumToOne
 #print axioms ReserveResponsibilityShares.ChargesRecoverReserveCost

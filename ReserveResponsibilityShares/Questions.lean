@@ -1,4 +1,4 @@
-import ReserveResponsibilityShares.Rules
+import ReserveResponsibilityShares.Parse
 import Lean4BRMS.Text
 
 /-! Questions to put to an interval. Every figure comes from the rules. -/
@@ -21,7 +21,7 @@ def Report (Interval : Appendix7A.Data) : String :=
   "\n".intercalate (Header :: Rows)
 
 /-- Why does this unit pay that? -/
-def Why (Interval : Appendix7A.Data) (Name : String) : String :=
+def Why (Interval : Appendix7A.Data) (Name : UnitId) : String :=
   if !Interval.GenerationRegisteredFacilities.contains Name then s!"no unit '{Name}'" else
   let SZ := Appendix7A.Size Interval
   let PCU := Appendix7A.PrimaryContingencyUnits Interval
@@ -41,18 +41,18 @@ def Why (Interval : Appendix7A.Data) (Name : String) : String :=
           PRQ / TRQ * Interval.StandingProbabilityOfFailure Name *
             (Appendix7A.ReserveTierShare Interval Tier
               / Appendix7A.IntervalProbabilityWeight Interval Tier)
-        let Payers := ", ".intercalate (PCU.filter fun Other => decide (Tier ≤ SZ Other))
+        let Payers := ", ".intercalate ((PCU.filter fun Other => decide (Tier ≤ SZ Other)).map (·.Name))
         some s!"tier {Index + 1}: {FormatDecimal Lower.Value}..{FormatQuantity Tier}, \
           shared by {Payers}: {FormatPercentage Part}"
       else none
     "\n".intercalate (s!"{Name} is a PCU: {Share} (A.9.1)" :: Lines)
 
-def WithSchedule (Interval : Appendix7A.Data) (Name : String) (Scheduled : Quantity Power) :
+def WithSchedule (Interval : Appendix7A.Data) (Name : UnitId) (Scheduled : Quantity Power) :
     Appendix7A.Data :=
   { Interval with ScheduledPower := fun Other =>
       if Other == Name then Scheduled else Interval.ScheduledPower Other }
 
-def WithoutSecondary (Interval : Appendix7A.Data) (Name : String) : Appendix7A.Data :=
+def WithoutSecondary (Interval : Appendix7A.Data) (Name : UnitId) : Appendix7A.Data :=
   { Interval with
     SecondaryContingencyUnits := Interval.SecondaryContingencyUnits.filter (· != Name) }
 
@@ -66,7 +66,7 @@ def Difference (Before After : Appendix7A.Data) : String :=
   if Rows.isEmpty then "no change" else "\n".intercalate Rows
 
 /-- What if this unit were scheduled differently? -/
-def WhatIf (Interval : Appendix7A.Data) (Name : String) (Scheduled : Quantity Power) : String :=
+def WhatIf (Interval : Appendix7A.Data) (Name : UnitId) (Scheduled : Quantity Power) : String :=
   Difference Interval (WithSchedule Interval Name Scheduled)
 
 /-- How much money, and at what effective price per MWh of the unit's size? -/
@@ -81,7 +81,7 @@ def Invoice (Interval : Appendix7A.Data) (ReserveCost : Quantity SingaporeMoney)
 
 /-- Smallest whole-MW schedule in `0..Maximum` at which the unit's share reaches
 `Target`. A plain scan, so it assumes nothing about monotonicity. -/
-def SmallestScheduleReaching (Interval : Appendix7A.Data) (Name : String)
+def SmallestScheduleReaching (Interval : Appendix7A.Data) (Name : UnitId)
     (Target : Quantity Dimensionless) (Maximum : Nat := 1000) : Option Nat :=
   (List.range (Maximum + 1)).find? fun Megawatts =>
     let Changed := WithSchedule Interval Name ((Megawatts : Rat) * MW)

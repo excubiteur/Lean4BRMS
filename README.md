@@ -213,8 +213,11 @@ explicitly.
 Also available: `max`, `count`, `first`, `last`, `next`, indexed sets
 (`set Members {N} within GRF`) and `ordered by [reversed] <parameter>`.
 
-Still missing: two-index sets, bounds such as `>= 0` on declarations, and
-enforcement of index sets on inputs.
+Each declared set has its own member type (`Sales.Countries`,
+`Sales.Products`), and subsets and filtered sets share their parent's. Indexing
+with a member of the wrong set is an ordinary Lean type error.
+
+Still missing: two-index sets, and bounds such as `>= 0` on declarations.
 
 ## One statement of the rule
 
@@ -295,10 +298,9 @@ contracts quoted per barrel or per tonne, ingredients in a recipe, securities
 priced in their listing currency.
 
 **How it works.** `uom[s]` is an opaque `Dimension`. Lean cannot evaluate
-`(cur[k] / uom[s]) * uom[s]` to `cur[k]`, so `canon%` (in
-`MemberUnits.lean`) cancels the factors symbolically while elaborating, and
-renames the quantity's unit. That step is trusted: the kernel does not check the
-cancellation. Fixed units are handled as before.
+`(cur[k] / uom[s]) * uom[s]` to `cur[k]`, so `canon%` (in `MemberUnits.lean`)
+finds the normal form and proves the two units equal. The kernel checks that
+proof, so a mistake in `canon%` stops the build instead of mixing units.
 
 **Open ends.** Quantities with a per-member unit print no unit symbol. A
 two-index declaration takes no `alias`. Rounding and price dates are not
@@ -478,6 +480,7 @@ rule" above.
 | File | Contents |
 |---|---|
 | `Lean4BRMS/Units.lean` | Quantities and units |
+| `Lean4BRMS/Member.lean` | A distinct type for the members of each set |
 | `Lean4BRMS/MemberUnits.lean` | Cancelling units that depend on the data |
 | `Lean4BRMS/Text.lean` | Exact decimals in and out |
 | `Lean4BRMS/RuleLanguage.lean` | The rule language |

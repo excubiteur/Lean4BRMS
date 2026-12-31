@@ -42,7 +42,17 @@ syntax (name := CanonicalUnit) "canon% " term:max : term
   let Type_ ← instantiateMVars (← inferType Amount)
   let Amount ← match Type_.consumeMData.getAppFnArgs with
     | (``Quantity, #[Unit]) =>
-      if HasMember Unit then mkAppM ``Quantity.Recast #[← Canonical Unit, Amount]
+      if HasMember Unit then
+        let Canon ← Canonical Unit
+        -- finding the normal form is the elaborator's job; the kernel checks it
+        let Same ← elabTermEnsuringType (← `(by
+          apply Dimension.ext <;>
+            simp only [Dimension.Multiply, Dimension.Divide, Lean4BRMS.Dimensionless,
+              Lean4BRMS.Power, Lean4BRMS.Time, Lean4BRMS.Energy, Lean4BRMS.SingaporeMoney,
+              Lean4BRMS.UnitedStatesMoney, Lean4BRMS.AustralianMoney] <;>
+            omega)) (some (← mkEq Unit Canon))
+        synthesizeSyntheticMVars
+        mkAppM ``Quantity.Recast #[Canon, Amount, ← instantiateMVars Same]
       else pure Amount
     | _ => pure Amount
   ensureHasType Expected Amount

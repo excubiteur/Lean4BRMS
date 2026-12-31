@@ -1,4 +1,5 @@
 import Lean
+import Lean4BRMS.Member
 import Lean4BRMS.MemberUnits
 
 /-! An AMPL-like rule language. A `rules` block expands into a `Data` structure
@@ -119,12 +120,15 @@ syntax &"func" ident (&"alias" ident)? " {" ident " in " ident "}" (" [" ruleUni
 syntax &"func" ident (&"alias" ident)? (" {" ident "}")? (" [" ruleUnit "]")? ";" : ruleStatement
 syntax &"check" (" {" ident " in " ident "}")? " : " ruleExpr ";" : ruleStatement
 
-private partial def UnitDimension (Unit : TSyntax `ruleUnit) : MacroM Term := do
+private partial def UnitDimension (Families : NameMap Term) (Unit : TSyntax `ruleUnit) :
+    MacroM Term := do
   match Unit with
-  | `(ruleUnit| $L / $R) => `(Dimension.Divide $(← UnitDimension L) $(← UnitDimension R))
-  | `(ruleUnit| $L * $R) => `(Dimension.Multiply $(← UnitDimension L) $(← UnitDimension R))
+  | `(ruleUnit| $L / $R) => `(Dimension.Divide $(← UnitDimension Families L) $(← UnitDimension Families R))
+  | `(ruleUnit| $L * $R) => `(Dimension.Multiply $(← UnitDimension Families L) $(← UnitDimension Families R))
   | `(ruleUnit| $Family:ident[$Key:ident]) =>
-    `(Dimension.Member $(quote Family.getId.toString) $Key)
+    let some Type_ := Families.find? Family.getId
+      | Macro.throwErrorAt Family "undeclared unit family"
+    `(Dimension.Member $(quote Family.getId.toString) (($Key : $Type_)).Name)
   | _ => match Unit.raw[0].getAtomVal with
     | "MW" => `(Power)
     | "h" => `(Time)
@@ -134,9 +138,10 @@ private partial def UnitDimension (Unit : TSyntax `ruleUnit) : MacroM Term := do
     | "AUD" => `(AustralianMoney)
     | _ => Macro.throwErrorAt Unit "unknown unit"
 
-private def DimensionOf : Option (TSyntax `ruleUnit) → MacroM Term
+private def DimensionOf (Families : NameMap Term) :
+    Option (TSyntax `ruleUnit) → MacroM Term
   | none => `(Dimensionless)
-  | some Unit => do `(canonUnit% $(← UnitDimension Unit))
+  | some Unit => do `(canonUnit% $(← UnitDimension Families Unit))
 
 private def UnitValue (Unit : TSyntax `ruleUnit) : MacroM Term :=
   match Unit.raw[0].getAtomVal with
@@ -226,60 +231,6 @@ private def ExpandSet (Source : TSyntax `ruleSet) (IsOrdered : Bool) : MacroM Te
     if IsOrdered then `(Ordered $Values) else `(List.eraseDups $Values)
   | _ => Macro.throwErrorAt Source "unsupported set"
 
-/-! Units cannot tell index positions apart when the unit ignores an index
-(`Ordered[k, s]` is in `uom[s]` for every `k`), so index sets are checked
-separately. A subset or derived set counts as the set it was taken from. -/
-private structure Sets where
-  /-- Set name or alias to the set its members come from. -/
-  Root : NameMap Name := {}
-  /-- Parameter or unit family to the sets of its indices. -/
-  Signature : NameMap (Array Name) := {}
-
-private def Sets.Of (Known : Sets) (Set : Syntax) : Name :=
-  (Known.Root.find? Set.getId).getD Set.getId
-
-/-- The set an index expression belongs to, where that can be told. -/
-private partial def SetOfIndex (Known : Sets) (Scope : NameMap Name) (Index : TSyntax `ruleExpr) :
-    Option Name :=
-  match Index with
-  | `(ruleExpr| $Name:ident) => Scope.find? Name.getId
-  | `(ruleExpr| ($Inner)) => SetOfIndex Known Scope Inner
-  | `(ruleExpr| first($S:ident)) => some (Known.Of S)
-  | `(ruleExpr| last($S:ident)) => some (Known.Of S)
-  | `(ruleExpr| next($_:ident, $S:ident)) => some (Known.Of S)
-  | `(ruleExpr| prev($_:ident, $S:ident)) => some (Known.Of S)
-  | _ => none
-
-/-- Every `name[index, ...]`, with the variables bound around it. -/
-private partial def CheckIndices (Known : Sets) (Scope : NameMap Name) (Source : Syntax) :
-    MacroM Unit := do
-  let Args := Source.getArgs
-  -- collect binders `i in S` among the direct children, including optional groups
-  let Flat := Args.foldl (init := #[]) fun All A =>
-    if A.isOfKind nullKind then All ++ A.getArgs else All.push A
-  let mut Inner := Scope
-  for h : Position in [0:Flat.size] do
-    if Flat[Position].isAtom && Flat[Position].getAtomVal == "in" && 0 < Position then
-      let Variable := Flat[Position - 1]!
-      let Domain := Flat[Position + 1]!
-      if Variable.isIdent then
-        -- a domain is a set name, or a `ruleDomain` node that starts with one
-        let SetName := if Domain.isIdent then Domain else Domain[0]
-        if SetName.isIdent then
-          Inner := Inner.insert Variable.getId (Known.Of SetName)
-  if 3 ≤ Args.size && Args[0]!.isIdent && Args[1]!.isAtom && Args[1]!.getAtomVal == "[" then
-    if let some Expected := Known.Signature.find? Args[0]!.getId then
-      -- `f[i]` has the index at 2; `f[i, j]` has them at 2 and 4
-      let Indices := if Args.size == 6 then #[Args[2]!, Args[4]!] else #[Args[2]!]
-      for Index in Indices, Set in Expected do
-        let Found := if Index.isIdent then Inner.find? Index.getId
-          else SetOfIndex Known Inner ⟨Index⟩
-        if let some Found := Found then
-          unless Found == Set do
-            Macro.throwErrorAt Index
-              s!"{Args[0]!.getId} is indexed by {Set} here, but this index is from {Found}"
-  for A in Args do CheckIndices Known Inner A
-
 /-- One local binding, to be wrapped around whatever follows it. -/
 private structure Binding where
   Name : Ident
@@ -299,7 +250,10 @@ macro_rules
     let mut Definitions : Array (TSyntax `command) := #[]
     let mut Checks : Term ← `(true)
     let mut Requirements : Term ← `(true)
-    let mut Known : Sets := {}
+    -- which member type a set, alias or unit family ranges over
+    let mut Types : NameMap Term := {}
+    let mut Families : NameMap Term := {}
+    let mut TypeNames : Array (TSyntax `command) := #[]
     for Source in Statements do
       let Statement : TSyntax `ruleStatement ← match Source with
         | `(ruleStatement| func $N:ident $[alias $A:ident]? $[[$U]]? := $E ;) =>
@@ -309,67 +263,55 @@ macro_rules
         | `(ruleStatement| func $N:ident $[alias $_:ident]? $[{$_:ident}]? $[[$_]]? ;) =>
           Macro.throwErrorAt N s!"func {N.getId} has no definition; declare an input with param"
         | _ => pure Source
-      CheckIndices Known {} Statement
-      match Statement with
-      | `(ruleStatement| unit $F:ident {$S:ident} ;) =>
-        Known := { Known with Signature := Known.Signature.insert F.getId #[Known.Of S] }
-      | `(ruleStatement| param $N:ident {$_:ident in $S:ident $[, $_:ident in $T:ident]?} $[[$_]]? ;) =>
-        let Sets := #[Known.Of S] ++ (T.map fun T => #[Known.Of T]).getD #[]
-        Known := { Known with Signature := Known.Signature.insert N.getId Sets }
-      | `(ruleStatement| func $N:ident {$_:ident in $S:ident, $_:ident in $T:ident} $[[$_]]? := $_ ;) =>
-        Known := { Known with Signature := Known.Signature.insert N.getId #[Known.Of S, Known.Of T] }
-      | `(ruleStatement| param $N:ident $[alias $A:ident]? {$_:ident in $S:ident} $[[$_]]? := $_ ;) =>
-        let Names := #[N.getId] ++ (A.map fun A => #[A.getId]).getD #[]
-        for Name in Names do
-          Known := { Known with Signature := Known.Signature.insert Name #[Known.Of S] }
-      | `(ruleStatement| param $N:ident $[alias $A:ident]? {$S:ident} $[[$_]]? ;) =>
-        let Names := #[N.getId] ++ (A.map fun A => #[A.getId]).getD #[]
-        for Name in Names do
-          Known := { Known with Signature := Known.Signature.insert Name #[Known.Of S] }
-      | `(ruleStatement| set $N:ident $[alias $A:ident]? within $P:ident ;) =>
-        Known := { Known with Root := Known.Root.insert N.getId (Known.Of P) }
-        if let some A := A then
-          Known := { Known with Root := Known.Root.insert A.getId (Known.Of P) }
-      | `(ruleStatement| set $N:ident $[alias $A:ident]? {$_:ident} within $P:ident ;) =>
-        Known := { Known with Root := Known.Root.insert N.getId (Known.Of P) }
-        if let some A := A then
-          Known := { Known with Root := Known.Root.insert A.getId (Known.Of P) }
-      | `(ruleStatement| set $N:ident $[alias $A:ident]? $[ordered%$_]? := {$_:ident in $B:ident $[diff $_:ident]? : $_} $[$_:ruleOrder]? ;) =>
-        Known := { Known with Root := Known.Root.insert N.getId (Known.Of B) }
-        if let some A := A then
-          Known := { Known with Root := Known.Root.insert A.getId (Known.Of B) }
-      | `(ruleStatement| set $N:ident alias $A:ident $[ordered%$_]? := $_:ruleSet $[$_:ruleOrder]? ;) =>
-        Known := { Known with Root := Known.Root.insert A.getId N.getId }
-      | `(ruleStatement| set $N:ident alias $A:ident ;) =>
-        Known := { Known with Root := Known.Root.insert A.getId N.getId }
-      | _ => pure ()
       -- (name, alias, value if derived, type if input)
       let mut Declared : Option (Ident × Option Ident × Option Term × Option Term) := none
       match Statement with
-      | `(ruleStatement| unit $_:ident {$_:ident} ;) => pure ()
-      | `(ruleStatement| param $N:ident {$I:ident in $_:ident $[, $J:ident in $_:ident]?} $[[$U]]? ;) =>
-        let Of ← DimensionOf U
-        let Type_ ← match J with
-          | none => `(($I : String) → Quantity $Of)
-          | some J => `(($I : String) → ($J : String) → Quantity $Of)
+      | `(ruleStatement| unit $F:ident {$S:ident} ;) =>
+        let some Type_ := Types.find? S.getId | Macro.throwErrorAt S "undeclared set"
+        Families := Families.insert F.getId Type_
+      | `(ruleStatement| param $N:ident {$I:ident in $S:ident $[, $J:ident in $T:ident]?} $[[$U]]? ;) =>
+        let Of ← DimensionOf Families U
+        let some First := Types.find? S.getId | Macro.throwErrorAt S "undeclared set"
+        let Type_ ← match J, T with
+          | some J, some T => do
+            let some Second := Types.find? T.getId | Macro.throwErrorAt T "undeclared set"
+            `(($I : $First) → ($J : $Second) → Quantity $Of)
+          | _, _ => `(($I : $First) → Quantity $Of)
         Declared := some (N, none, none, some Type_)
       | `(ruleStatement| func $N:ident {$I:ident in $S:ident, $J:ident in $T:ident} $[[$U]]? := $E ;) =>
-        let Of ← DimensionOf U
+        let Of ← DimensionOf Families U
         let Value ← `(Over $S (fun $I => Over $T (fun $J => InUnit $Of $(← Expand E) (by first | rfl | decide))))
         Declared := some (N, none, some Value, none)
       | `(ruleStatement| set $N:ident $[alias $A:ident]? ;) =>
-        Declared := some (N, A, none, some (← `(List String)))
+        -- a new set: it gets a member type of its own
+        let TypeName := mkIdentFrom N (Block.getId ++ N.getId)
+        TypeNames := TypeNames.push (← `(command|
+          abbrev $TypeName : Type := Member $(quote (Block.getId ++ N.getId).toString)))
+        Types := Types.insert N.getId TypeName
+        if let some A := A then Types := Types.insert A.getId TypeName
+        Declared := some (N, A, none, some (← `(List $TypeName)))
       | `(ruleStatement| set $N:ident $[alias $A:ident]? within $Parent:ident ;) =>
+        let some Type_ := Types.find? Parent.getId | Macro.throwErrorAt Parent "undeclared set"
+        Types := Types.insert N.getId Type_
+        if let some A := A then Types := Types.insert A.getId Type_
         let Test ← Wrap Bindings
           (← `(List.all (($Input).$N:ident) fun Member => List.contains $Parent Member))
         Checks ← `($Checks && $Test)
-        Declared := some (N, A, none, some (← `(List String)))
+        Declared := some (N, A, none, some (← `(List $Type_)))
       | `(ruleStatement| set $N:ident $[alias $A:ident]? {$Index:ident} within $Parent:ident ;) =>
+        let some Key := Types.find? Index.getId | Macro.throwErrorAt Index "undeclared set"
+        let some Type_ := Types.find? Parent.getId | Macro.throwErrorAt Parent "undeclared set"
+        -- not a set itself: each `N[k]` ranges over the parent's members
         let Test ← Wrap Bindings (← `(List.all $Index fun Key =>
           List.all (($Input).$N:ident Key) fun Member => List.contains $Parent Member))
         Checks ← `($Checks && $Test)
-        Declared := some (N, A, none, some (← `(String → List String)))
+        Declared := some (N, A, none, some (← `($Key → List $Type_)))
       | `(ruleStatement| set $N:ident $[alias $A:ident]? $[ordered%$O]? := $S:ruleSet $[$Order:ruleOrder]? ;) =>
+        -- a filtered set has the members of the set it came from
+        if let `(ruleSet| {$_:ident in $Base:ident $[diff $_:ident]? : $_}) := S then
+          if let some Type_ := Types.find? Base.getId then
+            Types := Types.insert N.getId Type_
+            if let some A := A then Types := Types.insert A.getId Type_
         let mut Set ← ExpandSet S O.isSome
         if let some Order := Order then
           match Order with
@@ -385,15 +327,17 @@ macro_rules
         let Whole ← Wrap Bindings Test
         Requirements ← `($Requirements && $Whole)
       | `(ruleStatement| param $N:ident $[alias $A:ident]? $[{$Over:ident}]? $[[$U]]? ;) =>
-        let Of ← DimensionOf U
+        let Of ← DimensionOf Families U
         let Type_ ← match Over with
           | none => `(Quantity $Of)
-          | some _ => `(String → Quantity $Of)
+          | some Over => do
+            let some Key := Types.find? Over.getId | Macro.throwErrorAt Over "undeclared set"
+            `($Key → Quantity $Of)
         Declared := some (N, A, none, some Type_)
       | `(ruleStatement| param $N:ident $[alias $A:ident]? $[[$U]]? := $E ;) =>
-        Declared := some (N, A, some (← `(InUnit $(← DimensionOf U) $(← Expand E) (by first | rfl | decide))), none)
+        Declared := some (N, A, some (← `(InUnit $(← DimensionOf Families U) $(← Expand E) (by first | rfl | decide))), none)
       | `(ruleStatement| param $N:ident $[alias $A:ident]? {$I:ident in $S:ident} $[[$U]]? := $E ;) =>
-        let Value ← `(Over $S (fun $I => InUnit $(← DimensionOf U) $(← Expand E) (by first | rfl | decide)))
+        let Value ← `(Over $S (fun $I => InUnit $(← DimensionOf Families U) $(← Expand E) (by first | rfl | decide)))
         Declared := some (N, A, some Value, none)
       | `(ruleStatement| check $[{$I:ident in $S:ident}]? : $E ;) =>
         let Test ← match I, S with
@@ -416,14 +360,14 @@ macro_rules
       if let some Alias := Alias then
         Bindings := Bindings.push ⟨Alias, Name⟩
     let Names := Fields.map (·.1)
-    let Types := Fields.map (·.2)
-    let Structure ← `(command| structure $DataName where $[($Names : $Types)]*)
+    let FieldTypes := Fields.map (·.2)
+    let Structure ← `(command| structure $DataName where $[($Names : $FieldTypes)]*)
     let CheckName := mkIdent (Block.getId ++ `Checks)
     let CheckDefinition ← `(command| def $CheckName ($Input : $DataName) : Bool := $Checks)
     let RequirementName := mkIdent (Block.getId ++ `Requirements)
     let RequirementDefinition ←
       `(command| def $RequirementName ($Input : $DataName) : Bool := $Requirements)
-    return mkNullNode (#[Structure.raw] ++ Definitions.map (·.raw)
+    return mkNullNode (TypeNames.map (·.raw) ++ #[Structure.raw] ++ Definitions.map (·.raw)
       ++ #[CheckDefinition.raw, RequirementDefinition.raw])
 
 end Lean4BRMS.RuleLanguage
